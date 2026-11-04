@@ -13,6 +13,7 @@ internal sealed class CaretWord
     private readonly IntPtr nativeEdit;
     private readonly int nativeCaretStart, nativeCaretEnd, nativeWordStart, nativeWordEnd;
     public readonly string Text;
+    public readonly bool IsSelection;
 
     private CaretWord(AutomationElement element, TextPattern pattern, TextPatternRange caret,
         TextPatternRange word, string text)
@@ -20,6 +21,7 @@ internal sealed class CaretWord
         this.element = element;
         this.pattern = pattern;
         this.caret = caret;
+        IsSelection = !IsEmpty(caret);
         this.word = word;
         Text = text;
     }
@@ -27,6 +29,7 @@ internal sealed class CaretWord
     private CaretWord(IntPtr edit, int caretStart, int caretEnd, int wordStart, int wordEnd, string text)
     {
         nativeEdit = edit;
+        IsSelection = caretStart != caretEnd;
         nativeCaretStart = caretStart;
         nativeCaretEnd = caretEnd;
         nativeWordStart = wordStart;
@@ -43,9 +46,16 @@ internal sealed class CaretWord
     private static CaretWord ReadAutomation()
     {
         var element = AutomationElement.FocusedElement;
-        object value;
-        if (element == null || element.Current.IsPassword ||
-            !element.TryGetCurrentPattern(TextPattern.Pattern, out value))
+        object value = null;
+        for (int depth = 0; element != null && depth < 4; depth++)
+        {
+            if (element.Current.IsPassword)
+                return null;
+            if (element.TryGetCurrentPattern(TextPattern.Pattern, out value))
+                break;
+            element = TreeWalker.ControlViewWalker.GetParent(element);
+        }
+        if (element == null || value == null)
             return null;
 
         var pattern = (TextPattern)value;
@@ -79,12 +89,10 @@ internal sealed class CaretWord
                 return null;
         }
 
-        string text = word.GetText(65);
-        if (text.Length == 0 || text.Length > 64 || Object.Equals(word.GetAttributeValue(TextPattern.IsReadOnlyAttribute), true))
+        string text = word.GetText(16385);
+        if (text.Length == 0 || text.Length > (IsEmpty(caret) ? 64 : 16384) || Object.Equals(word.GetAttributeValue(TextPattern.IsReadOnlyAttribute), true))
             return null;
-        foreach (char letter in text)
-            if (!WordCharacter(letter))
-                return null;
+
 
         return new CaretWord(element, pattern, caret, word, text);
     }
@@ -101,10 +109,9 @@ internal sealed class CaretWord
             return SetNativeSelection(nativeEdit, nativeWordStart, nativeWordEnd);
         }
 
-        if (!element.Equals(AutomationElement.FocusedElement))
-            return false;
+
         var ranges = pattern.GetSelection();
-        if (ranges.Length != 1 || !ranges[0].Compare(caret) || word.GetText(65) != Text)
+        if (ranges.Length != 1 || !ranges[0].Compare(caret) || word.GetText(16385) != Text)
             return false;
         word.Select();
         return true;
@@ -155,13 +162,11 @@ internal sealed class CaretWord
             while (end < text.Length && end - start <= 64 && WordCharacter(text[end]))
                 end++;
         }
-        if (end == start || end - start > 64)
+        if (end == start || end - start > (caretStart == caretEnd ? 64 : 16384))
             return null;
 
         string word = text.Substring(start, end - start);
-        foreach (char character in word)
-            if (!WordCharacter(character))
-                return null;
+
 
         return new CaretWord(focus, caretStart, caretEnd, start, end, word);
     }
@@ -190,7 +195,8 @@ internal sealed class CaretWord
 
     private static bool WordCharacter(char character)
     {
-        return Char.IsLetter(character) || character == '\'' || character == '\u2019' || character == '\u02bc';
+        return Char.IsLetter(character) || "[],.;".IndexOf(character) >= 0 || character == '\'' || character == '\u2019' || character == '\u02bc';
     }
 }
+
 

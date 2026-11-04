@@ -6,3 +6,5 @@
 /dist/
 *.user
 *.suo
+/source-watch.json
+/source-watch.json.tmp

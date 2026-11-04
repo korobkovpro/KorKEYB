@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Windows.Automation;
+using System.Windows.Forms;
 
 internal sealed class Keyboard : IDisposable
 {
@@ -32,6 +33,7 @@ internal sealed class Keyboard : IDisposable
     private Replacement undo;
     private int inputRevision;
     private int caretWorker;
+    private Control dispatcher;
 
     public bool Russian { get; private set; }
 
@@ -62,6 +64,11 @@ internal sealed class Keyboard : IDisposable
     {
         if (keyHook != IntPtr.Zero)
             return;
+        if (dispatcher == null)
+        {
+            dispatcher = new Control();
+            var handle = dispatcher.Handle;
+        }
         var module = GetModuleHandle(null);
         keyHook = SetWindowsHookEx(13, keyCallback, module, 0);
         mouseHook = SetWindowsHookEx(14, mouseCallback, module, 0);
@@ -262,7 +269,7 @@ internal sealed class Keyboard : IDisposable
         return !convertedWord && !key.Shift && Correct(focus, layout, true, true, "");
     }
 
-    private void ManualCorrection()
+    private void ManualTrackedCorrection()
     {
         IntPtr focus, layout;
         if (!GetTarget(out focus, out layout) || IsPassword(focus))
@@ -284,7 +291,14 @@ internal sealed class Keyboard : IDisposable
             Correct(focus, layout, false, false, ""))
             return;
 
-        CorrectCaretWord(focus, layout);
+
+    }
+
+    private void ManualCorrection()
+    {
+        IntPtr focus, layout;
+        if (GetTarget(out focus, out layout) && !IsPassword(focus))
+            CorrectCaretWord(focus, layout);
     }
 
     private void CorrectCaretWord(IntPtr focus, IntPtr layout)
@@ -300,31 +314,27 @@ internal sealed class Keyboard : IDisposable
             {
                 var atCaret = CaretWord.Read(focus);
                 if (atCaret == null)
-                    return;
-
-                bool latin = atCaret.Text.Any(c => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'));
-                var source = FindLayout(latin ? English : partner);
-                var target = FindLayout(latin ? partner : English);
-                if (source == IntPtr.Zero || target == IntPtr.Zero)
-                    return;
-
-                var converted = new StringBuilder();
-                foreach (char letter in atCaret.Text)
                 {
-                    char input = letter == '\u2019' || letter == '\u02bc' ? '\'' : letter;
-                    short stroke = VkKeyScanEx(input, source);
-                    if (stroke == -1 || (stroke & 0xfe00) != 0)
+                    Thread.Sleep(60);
+                    if (revision != Volatile.Read(ref inputRevision))
                         return;
-                    uint keyCode = (uint)stroke & 0xff;
-                    var key = new Key {
-                        VirtualKey = keyCode, Scan = MapVirtualKeyEx(keyCode, 0, source),
-                        Shift = (stroke & 0x100) != 0
-                    };
-                    char output = Translate(key, target);
-                    if (output == '\0')
-                        return;
-                    converted.Append(output);
+                    atCaret = CaretWord.Read(focus);
                 }
+                if (atCaret == null || (!atCaret.IsSelection && focus == lastFocus && word.Length != 0))
+                {
+                    dispatcher.BeginInvoke((Action)delegate {
+                        IntPtr activeFocus, activeLayout;
+                        if (revision == Volatile.Read(ref inputRevision) &&
+                            GetTarget(out activeFocus, out activeLayout) && activeFocus == focus && activeLayout == layout)
+                            ManualTrackedCorrection();
+                    });
+                    return;
+                }
+
+                IntPtr target;
+                string converted = ConvertText(atCaret.Text, partner, out target);
+                if (converted == null || converted == atCaret.Text)
+                    return;
 
                 IntPtr currentFocus, currentLayout;
                 if (revision != Volatile.Read(ref inputRevision) ||
@@ -334,7 +344,7 @@ internal sealed class Keyboard : IDisposable
 
                 if (revision != Volatile.Read(ref inputRevision))
                     return;
-                if (!Replace(focus, layout, 0, converted.ToString(), target))
+                if (!Replace(focus, layout, 0, converted, target))
                     atCaret.RestoreCaret();
             }
             catch (Exception error)
@@ -350,12 +360,67 @@ internal sealed class Keyboard : IDisposable
         });
     }
 
+    private string ConvertText(string text, int partner, out IntPtr target)
+    {
+        target = IntPtr.Zero;
+        var output = new StringBuilder(text.Length);
+        foreach (System.Text.RegularExpressions.Match part in
+            System.Text.RegularExpressions.Regex.Matches(text, @"\s+|\S+"))
+        {
+            string token = part.Value;
+            if (Char.IsWhiteSpace(token[0]) || !token.Any(Char.IsLetter))
+            {
+                output.Append(token);
+                continue;
+            }
+            bool latin = token.Count(c => c <= 127 && Char.IsLetter(c)) >= token.Count(c => c > 127 && Char.IsLetter(c));
+            IntPtr source = FindLayout(latin ? English : partner);
+            target = FindLayout(latin ? partner : English);
+            if (source == IntPtr.Zero || target == IntPtr.Zero)
+                return null;
+
+            var mapped = new StringBuilder(token.Length);
+            foreach (char character in token)
+            {
+                if (Char.IsDigit(character))
+                {
+                    mapped.Append(character);
+                    continue;
+                }
+                char input = character == '\u2019' || character == '\u02bc' ? '\'' : character;
+                short stroke = VkKeyScanEx(input, source);
+                if (stroke == -1 || (stroke & 0xfe00) != 0)
+                {
+                    mapped.Append(character);
+                    continue;
+                }
+                uint keyCode = (uint)stroke & 0xff;
+                char converted = Translate(new Key {
+                    VirtualKey = keyCode, Scan = MapVirtualKeyEx(keyCode, 0, source), Shift = (stroke & 0x100) != 0
+                }, target);
+                mapped.Append(converted == '\0' ? character : converted);
+            }
+
+            int end = token.Length;
+            while (end > 0 && Char.IsPunctuation(token[end - 1]))
+                end--;
+            var sourceWords = latin ? englishWords : PartnerWords;
+            var targetWords = latin ? PartnerWords : englishWords;
+            if (end > 0 && end < token.Length && !targetWords.Contains(mapped.ToString()) &&
+                (sourceWords.Contains(token.Substring(0, end)) || targetWords.Contains(mapped.ToString(0, end))))
+                output.Append(mapped.ToString(0, end)).Append(token.Substring(end));
+            else
+                output.Append(mapped);
+        }
+        return target == IntPtr.Zero ? null : output.ToString();
+    }
+
     private bool Correct(IntPtr focus, IntPtr layout, bool automatic, bool pendingLetter, string pendingSuffix)
     {
         int language = Language(layout);
         if (language != English && language != Partner)
             return false;
-        if (automatic && word.Length < (pendingLetter ? 5 : 2))
+        if (automatic && word.Length < (pendingLetter ? 5 : 1))
             return false;
 
         bool fromEnglish = language == English;
@@ -543,6 +608,8 @@ internal sealed class Keyboard : IDisposable
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int ToUnicodeEx(uint key, uint scan, byte[] state, StringBuilder text, int size, uint flags, IntPtr layout);
     [DllImport("user32.dll")] private static extern uint SendInput(uint count, Input[] inputs, int size);
 }
+
+
 
 
 

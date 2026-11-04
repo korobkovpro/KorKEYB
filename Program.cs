@@ -45,6 +45,7 @@ internal sealed class SettingsWindow : Form
 
     private readonly CheckBox startup;
     private bool closing;
+    private bool settingsRequested;
     private bool restoring;
 
     public SettingsWindow()
@@ -91,12 +92,20 @@ internal sealed class SettingsWindow : Form
 
         startup = new CheckBox { Text = "Автозагрузка с Windows", AutoSize = true };
         content.Controls.Add(startup);
+        var checkSources = new Button {
+            Text = "Проверить источники", AutoSize = true, FlatStyle = FlatStyle.Flat,
+            Margin = new Padding(0, 6, 0, 0)
+        };
+        checkSources.FlatAppearance.BorderSize = 0;
+        checkSources.Click += (sender, args) => SourceUpdates.Show();
+        content.Controls.Add(checkSources);
         status = Caption("", 7, 0);
         status.MaximumSize = new Size(260, 0);
         content.Controls.Add(status);
 
         var menu = new ContextMenuStrip();
         menu.Items.Add("Настройки", null, (sender, args) => OpenSettings());
+        menu.Items.Add("Проверить источники", null, (sender, args) => SourceUpdates.Show());
         menu.Items.Add("Выход", null, (sender, args) => { closing = true; Close(); });
         tray = new NotifyIcon { Icon = SystemIcons.Application, Text = "KorKEYB", Visible = true, ContextMenuStrip = menu };
         tray.DoubleClick += (sender, args) => OpenSettings();
@@ -132,6 +141,11 @@ internal sealed class SettingsWindow : Form
     {
         keyboard.Dispose();
         base.OnHandleDestroyed(e);
+    }
+
+    protected override void SetVisibleCore(bool value)
+    {
+        base.SetVisibleCore(value && settingsRequested);
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
@@ -213,6 +227,7 @@ internal sealed class SettingsWindow : Form
 
     private void OpenSettings()
     {
+        settingsRequested = true;
         Show();
         if (WindowState == FormWindowState.Minimized)
             WindowState = FormWindowState.Normal;
@@ -230,7 +245,7 @@ internal sealed class SettingsWindow : Form
     {
         status.Text = message;
         status.Visible = message.Length != 0;
-        ClientSize = new Size(ClientSize.Width, message.Length == 0 ? 133 : 141 + status.PreferredHeight);
+        ClientSize = new Size(ClientSize.Width, message.Length == 0 ? 174 : 182 + status.PreferredHeight);
     }
 
     protected override void OnSizeChanged(EventArgs e)
@@ -322,6 +337,7 @@ internal sealed class SettingsWindow : Form
         }
     }
 }
+
 
 
 

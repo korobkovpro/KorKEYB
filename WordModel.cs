@@ -42,12 +42,14 @@ internal sealed class WordModel
 
     public bool Contains(string word)
     {
+        if (word.Length == 1 && language == "en")
+            return word.Equals("a", StringComparison.OrdinalIgnoreCase) || word.Equals("i", StringComparison.OrdinalIgnoreCase);
         return ranks.ContainsKey(Normalize(word));
     }
 
     public bool Favors(string original, string candidate, WordModel target, bool typing)
     {
-        if (candidate.Length < (typing ? 5 : 2) || Contains(original))
+        if (candidate.Length < (typing ? 5 : 1) || Contains(original))
             return false;
 
         string normalized = Normalize(candidate);
@@ -56,7 +58,7 @@ internal sealed class WordModel
         {
             if (typing)
                 return rank <= 2500 && !prefixes.Contains(Normalize(original));
-            return candidate.Length > 2 || rank <= 1500;
+            return candidate.Length > 2 || rank <= (candidate.Length == 1 ? 500 : 1500);
         }
 
         if (typing || candidate.Length < 5 || !Available || !target.Available ||
@@ -112,5 +114,6 @@ internal sealed class WordModel
         return word.Replace('\u2019', '\'').Replace('\u02bc', '\'');
     }
 }
+
 
 
