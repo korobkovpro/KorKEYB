@@ -1,0 +1,37 @@
+name: Windows build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build KorKEYB
+        shell: powershell
+        run: .\build.ps1
+      - name: Validate package inputs
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($path in @('KorKEYB.exe', 'words/en.txt', 'words/ru.txt', 'words/uk.txt', 'words/NOTICE.txt')) {
+            if (!(Test-Path -LiteralPath $path) -or (Get-Item -LiteralPath $path).Length -eq 0) {
+              throw "Missing or empty package input $path"
+            }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: KorKEYB-windows
+          if-no-files-found: error
+          path: |
+            KorKEYB.exe
+            words/
+            README.md

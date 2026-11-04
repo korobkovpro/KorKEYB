@@ -1,0 +1,8 @@
+/KorKEYB.exe
+/settings.ini
+/settings.ini.tmp
+/bin/
+/obj/
+/dist/
+*.user
+*.suo

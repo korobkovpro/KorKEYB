@@ -1,0 +1,5 @@
+FrequencyWords 2018 data by hermitdave, based on OpenSubtitles2018.
+Source: https://github.com/hermitdave/FrequencyWords/tree/master/content/2018
+License: Creative Commons Attribution-ShareAlike 4.0 International
+https://creativecommons.org/licenses/by-sa/4.0/
+The three upstream *_50k.txt files are included unchanged, with shorter filenames.
