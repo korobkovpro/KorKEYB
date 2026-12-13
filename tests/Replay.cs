@@ -52,6 +52,13 @@ internal sealed partial class Keyboard
     }
     static void Main()
     {
+        Test("1.0.0 - 'nj ", "1.0.0 - это ");
+        Test("'nj ", "это ");
+        Test("'nj", "'nj");
+        Test("'nj ", "'nj ", exception:"'nj");
+        Test("'nj ", "'nj ", cancel:true);
+        Test("don't ", "don't ");
+        Test("'no' ", "'no' ");
         Test("Vs nfv ", "Мы там ");
         Test("vs nfv ", "мы там ");
         Test("VS Code ", "VS Code ");

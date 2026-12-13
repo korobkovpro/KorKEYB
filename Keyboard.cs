@@ -555,10 +555,13 @@ internal sealed partial class Keyboard : IDisposable
             if (Data.Words.ContainsKey(original) && !targetWords.Contains(corrected)) return false;
             bool doubled = original.Length >= 3 && Char.IsUpper(original[0]) &&
                 Char.IsUpper(original[1]) && original.Skip(2).All(Char.IsLower);
-            bool shortStart = !pendingLetter && (firstWord || afterQuestion) && fromEnglish &&
+            // A leading apostrophe can be a Cyrillic letter on the destination layout.
+            bool leadingLetter = original.Length == 3 && original[0] == (char)39 &&
+                original.Skip(1).All(Char.IsLower) && corrected.All(Char.IsLetter);
+            bool shortStart = !pendingLetter && (firstWord || afterQuestion || leadingLetter) && fromEnglish &&
                 original.Length == 3 && Char.IsLower(original[2]) &&
-                (Char.IsUpper(original[0]) || original.All(Char.IsLower)) &&
-                original.All(Char.IsLetter) && !sourceWords.CanStartWord(original) &&
+                (leadingLetter || (original.All(Char.IsLetter) && (Char.IsUpper(original[0]) || original.All(Char.IsLower)))) &&
+                !sourceWords.CanStartWord(original) &&
                 targetWords.IsFrequent(corrected);
             if (fixCase || (shortStart && doubled))
                 corrected = corrected[0] + corrected.Substring(1).ToLowerInvariant();

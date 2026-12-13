@@ -1,6 +1,6 @@
 using System;
 using System.Drawing;
-using System.Drawing.Drawing2D;
+
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -10,6 +10,9 @@ using Microsoft.Win32;
 internal static class Program
 {
     internal static bool Restart;
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool SetProcessDPIAware();
+
     [STAThread]
     private static void Main()
     {
@@ -19,6 +22,7 @@ internal static class Program
             if (!first)
                 return;
 
+            SetProcessDPIAware();
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             using (var settings = new SettingsWindow())
@@ -50,10 +54,13 @@ internal sealed class SettingsWindow : Form
     private bool settingsRequested;
     private bool restoring;
 
+    private readonly float scale;
     public SettingsWindow()
     {
         Text = "KorKEYB";
-        Font = new Font("Segoe UI", 10);
+        using (var desktop = Graphics.FromHwnd(IntPtr.Zero)) scale = desktop.DpiX / 96f;
+        Font = new Font("Segoe UI", 14 * scale, GraphicsUnit.Pixel);
+        ResizeRedraw = true;
         AutoScaleMode = AutoScaleMode.None;
         BackColor = Color.FromArgb(31, 34, 40);
         ForeColor = Color.FromArgb(242, 244, 248);
@@ -64,16 +71,21 @@ internal sealed class SettingsWindow : Form
         StartPosition = FormStartPosition.CenterScreen;
         KeyPreview = true;
         KeyDown += (sender, args) => { if (args.KeyCode == Keys.Escape) Hide(); };
-        var title = new Label { Text = "KorKEYB  " + SourceUpdates.Number, Font = new Font(Font.FontFamily, 14, FontStyle.Bold),
-            Bounds = Box(19,14,242,34), TextAlign = ContentAlignment.MiddleLeft };
+        var title = new Label { Text = "KorKEYB", Font = new Font(Font.FontFamily, 20 * scale, FontStyle.Bold, GraphicsUnit.Pixel),
+            Bounds = Box(17,12,250,29), TextAlign = ContentAlignment.MiddleLeft };
+        var release = new Label {
+            Text = "Версия " + SourceUpdates.Number + "   ·   " + SourceUpdates.ReleaseDate,
+            Font = new Font(Font.FontFamily, 12 * scale, GraphicsUnit.Pixel),
+            ForeColor = Color.FromArgb(174,187,204), Bounds = Box(18,41,260,19),
+            TextAlign = ContentAlignment.MiddleLeft };
         var close = new Button { Text = "×", AccessibleName = "Закрыть настройки",
-            Bounds = Box(299,14,32,32), Font = new Font(Font.FontFamily, 13) };
+            Bounds = Box(298,18,32,32), Font = new Font(Font.FontFamily, 19 * scale, GraphicsUnit.Pixel) };
         Theme(close, false);
         close.Click += delegate { Hide(); };
-        var caption = new Label { Text = "Пара языков", Bounds = Box(19,57,310,25),
-            ForeColor = Color.FromArgb(188,198,211) };
-        ukrainian = new RadioButton { Text = "UA ↔ EN", Bounds = Box(21,85,150,36) };
-        russian = new RadioButton { Text = "RU ↔ EN", Bounds = Box(179,85,150,36) };
+        var caption = new Label { Text = "Пара языков", Bounds = Box(17,80,310,22),
+            ForeColor = Color.FromArgb(201,211,225) };
+        ukrainian = new RadioButton { Text = "UA ↔ EN", Bounds = Box(20,108,150,38) };
+        russian = new RadioButton { Text = "RU ↔ EN", Bounds = Box(180,108,150,38) };
         foreach (var option in new[] { ukrainian, russian }) {
             option.Appearance = Appearance.Button;
             option.FlatStyle = FlatStyle.Flat;
@@ -86,17 +98,17 @@ internal sealed class SettingsWindow : Form
                 option.Text = (option.Checked ? "✓  " : "") + (option == russian ? "RU ↔ EN" : "UA ↔ EN");
             };
         }
-        startup = new CheckBox { Text = "Запускать вместе с Windows", Bounds = Box(22,133,309,32) };
+        startup = new StartupCheck { Text = "Запускать вместе с Windows", Bounds = Box(20,158,310,32) };
         keyboard.Data.Load(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Data"));
-        var personal = new Button { Text = "Словарь и диагностика", Bounds = Box(21,186,308,42) };
+        var personal = new Button { Text = "Словарь и диагностика", Bounds = Box(20,208,310,40) };
         Theme(personal, true);
         personal.Click += delegate { ShowData(); ApplySettings(); };
-        var checkSources = new Button { Text = "Проверить обновления", Bounds = Box(21,238,308,38) };
+        var checkSources = new Button { Text = "Проверить обновления", Bounds = Box(20,258,310,40) };
         Theme(checkSources, false);
         checkSources.Click += delegate { CheckUpdates(true); };
         status = new Label { ForeColor = Color.FromArgb(255,201,135), UseMnemonic = false };
-        Controls.AddRange(new Control[] { title, close, caption, ukrainian, russian, startup, personal, checkSources, status });
-        ClientSize = new Size(U(350), U(298));
+        Controls.AddRange(new Control[] { title, release, close, caption, ukrainian, russian, startup, personal, checkSources, status });
+        ClientSize = new Size(U(350), U(318));
 
         var menu = new ContextMenuStrip();
         menu.Items.Add("Настройки", null, (sender, args) => OpenSettings());
@@ -129,8 +141,32 @@ internal sealed class SettingsWindow : Form
         startup.CheckedChanged += (sender, args) => SaveStartup();
     }
 
-    private int U(int value) { return (int)Math.Round(value * Font.Height / 19.0); }
-    private Rectangle Box(int x, int y, int w, int h) { return new Rectangle(U(x), U(y), U(w), U(h)); }
+    private sealed class StartupCheck : CheckBox
+    {
+        public StartupCheck() { FlatStyle = FlatStyle.Flat; DoubleBuffered = true; }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            int side = Height / 2;
+            int y = (Height - side) / 2;
+            var box = new Rectangle(0, y, side, side);
+            var accent = Color.FromArgb(151,204,255);
+            e.Graphics.Clear(BackColor);
+            if (Checked) {
+                using (var brush = new SolidBrush(accent)) e.Graphics.FillRectangle(brush, box);
+                e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                using (var pen = new Pen(BackColor, side / 8f))
+                    e.Graphics.DrawLines(pen, new [] { new PointF(side*.19f,y+side*.48f),
+                        new PointF(side*.41f,y+side*.7f), new PointF(side*.79f,y+side*.26f) });
+            } else ControlPaint.DrawBorder(e.Graphics, box, Color.FromArgb(159,175,195), ButtonBorderStyle.Solid);
+            var text = Rectangle.FromLTRB(side + side/2, 0, Width, Height);
+            TextRenderer.DrawText(e.Graphics, Text, Font, text, ForeColor,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+            if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(e.Graphics, text, ForeColor, BackColor);
+        }
+    }
+
+    private int U(int value) { return (int)Math.Round(value * scale, MidpointRounding.AwayFromZero); }
+    private Rectangle Box(int x, int y, int w, int h) { return Rectangle.FromLTRB(U(x), U(y), U(x + w), U(y + h)); }
     private static void Theme(Button button, bool primary)
     {
         button.FlatStyle = FlatStyle.Flat;
@@ -291,7 +327,7 @@ internal sealed class SettingsWindow : Form
                 data.Dirty = true; refresh();
             };
             refresh();
-            float factor = Font.Height / 19f;
+            float factor = scale;
             dialog.Scale(new SizeF(factor, factor));
             list.Columns[0].Width = U(262); list.Columns[1].Width = U(184);
             dialog.AcceptButton = add;
@@ -330,43 +366,16 @@ internal sealed class SettingsWindow : Form
         status.Text = message;
         status.Visible = message.Length != 0;
         int height = TextRenderer.MeasureText(message, Font, new Size(U(308), 1000), TextFormatFlags.WordBreak).Height + U(6);
-        status.Bounds = new Rectangle(U(21), U(290), U(308), height);
-        ClientSize = new Size(U(350), message.Length == 0 ? U(298) : U(308) + height);
-    }
-
-    protected override void OnSizeChanged(EventArgs e)
-    {
-        base.OnSizeChanged(e);
-        if (ClientSize.Width < 24 || ClientSize.Height < 24)
-            return;
-        using (var path = RoundedOutline(0, ClientSize.Width, ClientSize.Height))
-        {
-            var previous = Region;
-            Region = new Region(path);
-            if (previous != null)
-                previous.Dispose();
-        }
+        status.Bounds = new Rectangle(U(20), U(310), U(310), height);
+        ClientSize = new Size(U(350), message.Length == 0 ? U(318) : U(330) + height);
     }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
-        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        using (var path = RoundedOutline(1, ClientSize.Width - 2, ClientSize.Height - 2))
-        using (var pen = new Pen(Color.FromArgb(78, 87, 102)))
-            e.Graphics.DrawPath(pen, path);
-    }
-
-    private static GraphicsPath RoundedOutline(int inset, int width, int height)
-    {
-        const int diameter = 22;
-        var path = new GraphicsPath();
-        path.AddArc(inset, inset, diameter, diameter, 180, 90);
-        path.AddArc(inset + width - diameter, inset, diameter, diameter, 270, 90);
-        path.AddArc(inset + width - diameter, inset + height - diameter, diameter, diameter, 0, 90);
-        path.AddArc(inset, inset + height - diameter, diameter, diameter, 90, 90);
-        path.CloseFigure();
-        return path;
+        ControlPaint.DrawBorder(e.Graphics, ClientRectangle, Color.FromArgb(79, 88, 102), ButtonBorderStyle.Solid);
+        using (var line = new Pen(Color.FromArgb(56, 63, 74)))
+            e.Graphics.DrawLine(line, U(20), U(70), U(330) - 1, U(70));
     }
 
     private void SaveSettings()
