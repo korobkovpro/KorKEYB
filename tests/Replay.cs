@@ -1,0 +1,105 @@
+using System;
+using System.IO;
+
+// Fixed key maps make the tests independent of installed Windows layouts.
+// No hooks, clipboard access or input injection.
+internal sealed partial class Keyboard
+{
+    static IntPtr active;
+    static string output;
+    static bool shifted;
+    static int passed;
+    static bool GetTarget(out IntPtr focus, out IntPtr layout)
+    {
+        focus = (IntPtr)1; layout = active; return true;
+    }
+    static IntPtr FindLayout(int id) { return (IntPtr)id; }
+    static bool Modified() { return false; }
+    static bool IsPassword(IntPtr focus) { return false; }
+    static bool Replace(IntPtr focus, IntPtr layout, int erase, string text, IntPtr target)
+    {
+        output = output.Substring(0, output.Length - erase) + text;
+        active = target;
+        return true;
+    }
+    static char Translate(Key key, IntPtr layout)
+    {
+        char c = (char)key.VirtualKey;
+        if (Language(layout) == English) return c;
+        if (c == '&') return '?';
+        if (c == '?') return ',';
+        int i = "qwertyuiop[]asdfghjkl;'zxcvbnm,./".IndexOf(Char.ToLowerInvariant(c));
+        if (i < 0) return c;
+        var map = Language(layout) == Ukrainian ? "йцукенгшщзхїфівапролджєячсмитьбю." : "йцукенгшщзхъфывапролджэячсмитьбю.";
+        return key.Shift ? Char.ToUpperInvariant(map[i]) : map[i];
+    }
+    static void Test(string input, string expected, bool ru = true, string exception = null, bool cancel = false)
+    {
+        var k = new Keyboard();
+        k.Configure(ru);
+        if (exception != null) k.Data.Words[exception] = 3;
+        output = "";
+        active = FindLayout(English);
+        uint time = 0;
+        foreach (char c in input) {
+            shifted = Char.IsUpper(c) || c == '&' || c == '?';
+            char actual = Translate(new Key { VirtualKey = c, Shift = shifted }, active);
+            if (!k.ProcessKey(new HookKey { VirtualKey = c, Time = time += 80 })) output += actual;
+        }
+        if (cancel) k.ManualTrackedCorrection();
+        if (output != expected) throw new Exception(input + " => " + output + " expected " + expected);
+        passed++;
+    }
+    static void Main()
+    {
+        Test("Vs nfv ", "Мы там ");
+        Test("vs nfv ", "мы там ");
+        Test("VS Code ", "VS Code ");
+        Test("A vs B ", "A vs B ");
+        Test("Vs nfv ", "Vs nfv ", cancel:true);
+        Test("Vs nfv ", "Vs там ", exception:"Vs");
+        Test("z pfitk ", "я зашел ");
+        Test("Z pfitk ", "Я зашел ");
+        Test("z ", "z ");
+        Test("z axis ", "z axis ");
+        Test("z  pfitk ", "z  зашел ");
+        Test("z pfitk ", "z зашел ", exception:"z");
+        Test("jy nfv ", "он там ");
+        Test("yf vjht ", "на море ");
+        Test("vyt ", "мне ");
+        Test("VYT ", "VYT ");
+        Test("the ", "the ");
+        Test("vyt", "vyt");
+        Test("1.5? Jyf yfcnhfbdftncz& NFr", "1.5? Она настраивается? Так");
+        Test("yfcnhfbdftncz& ", "настраивается? ");
+        Test("Jyф ", "Jyф ");
+        Test("API ", "API ");
+        Test("Yes ", "Yes ");
+        Test("NFr ", "Так ");
+        Test("research& ", "research& ");
+        Test("hello world d ", "hello world d ");
+        Test("https://ghbdtn ", "https://ghbdtn ");
+        Test("Gbitn jib,rf/", "Пишет ошибка.");
+        Test("jib,rf/", "ошибка.");
+        Test("Gbitn", "Gbitn");
+        Test("D ", "D ");
+        Test("hello, world ", "hello, world ");
+        Test("ghbdtn ", "привет ");
+        Test("test jib,rf/", "test ошибка.");
+        Test("ghbdsn ", "привіт ", false);
+        Test("z nfv ", "я там ", false);
+        Test("ghbdtn ", "ghbdtn ", exception:"ghbdtn");
+        Test("Ghbdtn ", "Привет ", exception:"ghbdtn");
+        var dir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Data");
+        var data = new Personal();
+        data.Load(dir);
+        data.Auto++; data.Cancel("ghbdtn");
+        if (!data.Blocks("ghbdt", true) || data.Blocks("ghbdtn", false)) throw new Exception("First undo");
+        data.Auto++; data.Cancel("ghbdtn"); data.Save();
+        var saved = new Personal();
+        saved.Load(dir);
+        if (!saved.Blocks("ghbdtn", false) || saved.Blocks("Ghbdtn", false) || saved.Undone != 2)
+            throw new Exception("Learning persistence");
+        Console.WriteLine("PASS " + passed + " layout cases and learning");
+    }
+}

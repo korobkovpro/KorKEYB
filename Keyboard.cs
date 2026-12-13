@@ -8,7 +8,7 @@ using System.Threading;
 using System.Windows.Automation;
 using System.Windows.Forms;
 
-internal sealed class Keyboard : IDisposable
+internal sealed partial class Keyboard : IDisposable
 {
     private const int DoubleShiftMilliseconds = 450;
     private static readonly UIntPtr OwnInput = new UIntPtr(0x4b4b4559u);
@@ -49,10 +49,18 @@ internal sealed class Keyboard : IDisposable
     }
     [DllImport("user32.dll", EntryPoint="GetWindowThreadProcessId")]
     private static extern uint WindowProcess(IntPtr window, out uint pid);
-    // Only reconsider these spellings after the following word confirms the layout.
-    private static readonly Dictionary<string,string> pronouns = new Dictionary<string,string>(StringComparer.Ordinal) {
-        { "z", "я" }, { "Z", "Я" }, { "vs", "мы" }, { "Vs", "Мы" }
-    };
+    // Require a dictionary-confirmed following word before rewriting a short opening.
+    private string pendingTranslation = "";
+    private string Opening(IntPtr target)
+    {
+        if (target == IntPtr.Zero || keys.Count > 2 || keys.Count == 0) return "";
+        string original = word.ToString();
+        if (!original.All(Char.IsLetter) || original.Skip(1).Any(Char.IsUpper) ||
+            Data.Blocks(original, false) || englishWords.Contains(original) &&
+            !original.Equals("vs", StringComparison.OrdinalIgnoreCase)) return "";
+        string mapped = new string(keys.Select(k => Translate(k, target)).ToArray());
+        return mapped.All(Char.IsLetter) && PartnerWords.IsFrequent(mapped) ? mapped : "";
+    }
     private string pendingPronoun = "";
     private uint pronounTime;
     private bool firstWord = true;
@@ -116,6 +124,7 @@ internal sealed class Keyboard : IDisposable
         ClearContext();
     }
 
+#if !REPLAY
     private static bool GetTarget(out IntPtr focus, out IntPtr layout)
     {
         var foreground = GetForegroundWindow();
@@ -131,6 +140,7 @@ internal sealed class Keyboard : IDisposable
         return layout != IntPtr.Zero;
     }
 
+#endif
     public static string ActiveLayout
     {
         get
@@ -153,6 +163,7 @@ internal sealed class Keyboard : IDisposable
         return (int)(layout.ToInt64() & 0x3ff);
     }
 
+#if !REPLAY
     private static IntPtr FindLayout(int language)
     {
         var layouts = new IntPtr[GetKeyboardLayoutList(0, null)];
@@ -163,6 +174,7 @@ internal sealed class Keyboard : IDisposable
         return layouts.FirstOrDefault(layout => Language(layout) == language);
     }
 
+#endif
     private IntPtr OnMouse(int code, IntPtr message, IntPtr data)
     {
         if (code >= 0 && message.ToInt32() != 0x0200)
@@ -258,8 +270,12 @@ internal sealed class Keyboard : IDisposable
         }
 
         var key = new Key {
+#if REPLAY
+            VirtualKey = input.VirtualKey, Scan = input.Scan, Shift = shifted, Caps = false
+#else
             VirtualKey = input.VirtualKey, Scan = input.Scan, Shift = Pressed(0x10),
             Caps = (GetKeyState(0x14) & 1) != 0
+#endif
         };
         char letter = Translate(key, layout);
         var other = FindLayout(language == English ? Partner : English);
@@ -279,8 +295,7 @@ internal sealed class Keyboard : IDisposable
 
             // Keep uppercase acronyms and user exceptions intact.
             if (firstWord && language == English && !special && !convertedWord &&
-                trailing.Length == 0 && letter == ' ' && (word.Length == 1 || (Russian && word.Length == 2)) &&
-                pronouns.ContainsKey(word.ToString()) && !Data.Blocks(word.ToString(), false)) {
+                trailing.Length == 0 && letter == ' ' && (pendingTranslation = Opening(other)).Length != 0) {
                 pendingPronoun = word.ToString();
                 pronounTime = input.Time;
             } else pendingPronoun = "";
@@ -536,6 +551,8 @@ internal sealed class Keyboard : IDisposable
                 if (!pendingLetter) { Data.Protected++; Data.Dirty = true; }
                 return false;
             }
+            // After one undo wait for a complete, dictionary-confirmed word.
+            if (Data.Words.ContainsKey(original) && !targetWords.Contains(corrected)) return false;
             bool doubled = original.Length >= 3 && Char.IsUpper(original[0]) &&
                 Char.IsUpper(original[1]) && original.Skip(2).All(Char.IsLower);
             bool shortStart = !pendingLetter && (firstWord || afterQuestion) && fromEnglish &&
@@ -561,7 +578,7 @@ internal sealed class Keyboard : IDisposable
         bool includePronoun = automatic && fromEnglish && !fixCase && pendingPronoun.Length != 0 &&
             original.Length >= 3 && PartnerWords.Contains(corrected);
         string before = includePronoun ? pendingPronoun + " " : "";
-        string after = includePronoun ? pronouns[pendingPronoun] + " " : "";
+        string after = includePronoun ? pendingTranslation + " " : "";
         if (!Replace(focus, layout, erase + before.Length, after + corrected + suffix, target))
             return false;
 
@@ -585,6 +602,7 @@ internal sealed class Keyboard : IDisposable
         return true;
     }
 
+#if !REPLAY
     private static bool Replace(IntPtr focus, IntPtr layout, int erase, string text, IntPtr target)
     {
         IntPtr actualFocus, actualLayout;
@@ -628,6 +646,7 @@ internal sealed class Keyboard : IDisposable
         return ToUnicodeEx(targetKey, key.Scan, state, buffer, buffer.Capacity, 4, layout) == 1 ? buffer[0] : '\0';
     }
 
+#endif
     private static void AddStroke(List<Input> input, ushort key, ushort scan, uint flags)
     {
         input.Add(new Input { Type = 1, Data = new InputData { Keyboard = new KeyboardInput { Key = key, Scan = scan, Flags = flags, Extra = OwnInput } } });
@@ -857,6 +876,6 @@ internal sealed class Personal
     {
         int count;
         if (Words.TryGetValue(word, out count) && count >= 2) return true;
-        return typing && Words.Any(x => x.Value >= 2 && x.Key.StartsWith(word, StringComparison.Ordinal));
+        return typing && Words.Any(x => x.Value >= 1 && x.Key.StartsWith(word, StringComparison.Ordinal));
     }
 }

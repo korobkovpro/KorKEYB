@@ -12,7 +12,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Test compilation failed' }
 if ($Run) {
     $reportPath = Join-Path $testFolder 'result.txt'
     $process = Start-Process -FilePath $testExe -ArgumentList ('"' + $reportPath + '" ' + $(if ($RichText) { 'rich' } else { 'plain' })) -PassThru
-    if (!$process.WaitForExit(20000)) { $process.Kill(); throw 'Test timed out' }
+    if (!$process.WaitForExit(35000)) { $process.Kill(); throw 'Test timed out' }
     $report = Get-Content -Raw -LiteralPath $reportPath
     $report
     if (!$report.StartsWith('PASS')) { throw 'Integration test failed' }

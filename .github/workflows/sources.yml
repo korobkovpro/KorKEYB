@@ -1,0 +1,25 @@
+name: Source review
+on:
+  schedule:
+    - cron: '17 7 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compare upstream references
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./.github/check-sources.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: source-review
+          path: sources.md

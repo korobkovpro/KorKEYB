@@ -9,6 +9,7 @@ using Microsoft.Win32;
 
 internal static class Program
 {
+    internal static bool Restart;
     [STAThread]
     private static void Main()
     {
@@ -26,6 +27,7 @@ internal static class Program
                 Application.Run(new ApplicationContext(settings));
             }
         }
+        if (Restart) System.Diagnostics.Process.Start(Application.ExecutablePath, "--background");
     }
 }
 
@@ -62,7 +64,7 @@ internal sealed class SettingsWindow : Form
         StartPosition = FormStartPosition.CenterScreen;
         KeyPreview = true;
         KeyDown += (sender, args) => { if (args.KeyCode == Keys.Escape) Hide(); };
-        var title = new Label { Text = "KorKEYB", Font = new Font(Font.FontFamily, 14, FontStyle.Bold),
+        var title = new Label { Text = "KorKEYB  " + SourceUpdates.Number, Font = new Font(Font.FontFamily, 14, FontStyle.Bold),
             Bounds = Box(19,14,242,34), TextAlign = ContentAlignment.MiddleLeft };
         var close = new Button { Text = "×", AccessibleName = "Закрыть настройки",
             Bounds = Box(299,14,32,32), Font = new Font(Font.FontFamily, 13) };
@@ -89,16 +91,16 @@ internal sealed class SettingsWindow : Form
         var personal = new Button { Text = "Словарь и диагностика", Bounds = Box(21,186,308,42) };
         Theme(personal, true);
         personal.Click += delegate { ShowData(); ApplySettings(); };
-        var checkSources = new Button { Text = "Проверить источники", Bounds = Box(21,238,308,38) };
+        var checkSources = new Button { Text = "Проверить обновления", Bounds = Box(21,238,308,38) };
         Theme(checkSources, false);
-        checkSources.Click += delegate { SourceUpdates.Show(); };
+        checkSources.Click += delegate { CheckUpdates(true); };
         status = new Label { ForeColor = Color.FromArgb(255,201,135), UseMnemonic = false };
         Controls.AddRange(new Control[] { title, close, caption, ukrainian, russian, startup, personal, checkSources, status });
         ClientSize = new Size(U(350), U(298));
 
         var menu = new ContextMenuStrip();
         menu.Items.Add("Настройки", null, (sender, args) => OpenSettings());
-        menu.Items.Add("Проверить источники", null, (sender, args) => SourceUpdates.Show());
+        menu.Items.Add("Проверить обновления", null, (sender, args) => CheckUpdates(true));
         menu.Items.Add("Выход", null, (sender, args) => { closing = true; Close(); });
         tray = new NotifyIcon { Icon = SystemIcons.Application, Text = "KorKEYB", Visible = true, ContextMenuStrip = menu };
         tray.DoubleClick += (sender, args) => OpenSettings();
@@ -109,6 +111,10 @@ internal sealed class SettingsWindow : Form
             string old = keyboard.Data.Error;
             keyboard.Data.Save(true);
             if (old != keyboard.Data.Error) ApplySettings();
+        };
+        bool startupCheck = true;
+        layoutTimer.Tick += delegate {
+            if (startupCheck) { startupCheck = false; CheckUpdates(false); }
         };
         layoutTimer.Start();
 
@@ -293,6 +299,14 @@ internal sealed class SettingsWindow : Form
             try { dialog.ShowDialog(this); }
             finally { keyboard.EditingDictionary = false; }
         }
+    }
+
+    private void CheckUpdates(bool manual)
+    {
+        SourceUpdates.Check(manual, delegate {
+            keyboard.Data.Save();
+            return !closing && !keyboard.Data.Dirty && keyboard.Data.Error.Length == 0;
+        }, delegate { Program.Restart = true; closing = true; Close(); });
     }
 
     private void OpenSettings()

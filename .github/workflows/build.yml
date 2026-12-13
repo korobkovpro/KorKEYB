@@ -18,20 +18,18 @@ jobs:
       - name: Build KorKEYB
         shell: powershell
         run: .\build.ps1
-      - name: Validate package inputs
-        shell: powershell
+      - name: Test recognition and compile interactive tests
+        shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
-          foreach ($path in @('KorKEYB.exe', 'words/en.txt', 'words/ru.txt', 'words/uk.txt', 'words/NOTICE.txt')) {
-            if (!(Test-Path -LiteralPath $path) -or (Get-Item -LiteralPath $path).Length -eq 0) {
-              throw "Missing or empty package input $path"
-            }
-          }
+          ./tests/replay.ps1
+          ./tests/run.ps1
+      - name: Validate dictionaries and test portable update
+        shell: pwsh
+        run: |
+          ./tests/package.ps1
+          ./tests/update.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: KorKEYB-windows
           if-no-files-found: error
-          path: |
-            KorKEYB.exe
-            words/
-            README.md
+          path: KorKEYB-windows.zip
