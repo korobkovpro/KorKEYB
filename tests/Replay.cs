@@ -33,11 +33,12 @@ internal sealed partial class Keyboard
         var map = Language(layout) == Ukrainian ? "йцукенгшщзхїфівапролджєячсмитьбю." : "йцукенгшщзхъфывапролджэячсмитьбю.";
         return key.Shift ? Char.ToUpperInvariant(map[i]) : map[i];
     }
-    static void Test(string input, string expected, bool ru = true, string exception = null, bool cancel = false)
+    static void Test(string input, string expected, bool ru = true, string exception = null, bool cancel = false, string key = null, string replacement = null)
     {
         var k = new Keyboard();
         k.Configure(ru);
         if (exception != null) k.Data.Words[exception] = 3;
+        if(key!=null) k.Data.Confirm(key,replacement,true);
         output = "";
         active = FindLayout(English);
         uint time = 0;
@@ -101,6 +102,12 @@ internal sealed partial class Keyboard
         Test("z nfv ", "я там ", false);
         Test("ghbdtn ", "ghbdtn ", exception:"ghbdtn");
         Test("Ghbdtn ", "Привет ", exception:"ghbdtn");
+        Test("teh ", "the ", key:"teh", replacement:"the");
+        Test("Teh ", "Teh ", key:"teh", replacement:"the");
+        Test("abc ", "слово ", key:"abc", replacement:"слово");
+        Test("abc ", "abc ", cancel:true, key:"abc", replacement:"слово");
+        Test("hello ghbdtnx ", "hello sample ", key:"ghbdtnx", replacement:"sample");
+        Test("abcde ", "abcde ", key:"abc", replacement:"слово");
         var dir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Data");
         var data = new Personal();
         data.Load(dir);
@@ -136,6 +143,22 @@ internal sealed partial class Keyboard
         var cleared = new Personal(); cleared.Load(dir);
         if (cleared.History.Count != 0 || cleared.Manual != 1 || !cleared.Blocks("Vyt",false))
             throw new Exception("History cleanup");
+        var savedRule=cleared.Rules["Vyt"];
+        if(savedRule.Manual!=1 || !cleared.Matches("Vyt",2) || !cleared.Matches("Vyt",3)) throw new Exception("Filter");
+        cleared.Confirm("Vyt","Мне",false);
+        if(cleared.Matches("Vyt",3) || cleared.Matches("Vyt",4) || cleared.ReplacementFor("Vyt")!="Мне") throw new Exception("Confirm");
+        cleared.Confirm("Vyt","Мой",true);
+        cleared.Remember(cleared.Record(true,now),"Vyt","Мой");
+        if(!cleared.Matches("Vyt",1) || savedRule.Auto!=1) throw new Exception("Apply count");
+        cleared.Save();
+        Directory.Move(dir,dir+"-moved");
+        var laptop=new Personal(); laptop.Load(dir+"-moved");
+        if(laptop.ReplacementFor("Vyt")!="Мой" || laptop.ReplacementFor("vyt")!=null)throw new Exception("Portable rule");
+        laptop.Exclude("Vyt");
+        if(laptop.ReplacementFor("Vyt")!=null)throw new Exception("Exclusion");
+        laptop.Forget("Vyt",false);
+        var check=new Personal();check.Load(dir+"-moved");
+        if(check.Words.ContainsKey("Vyt") || check.Rules.ContainsKey("Vyt"))throw new Exception("Deletion");
         Console.WriteLine("PASS " + passed + " layout cases and learning");
     }
 }

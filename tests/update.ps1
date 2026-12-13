@@ -8,7 +8,7 @@ $zip = (Resolve-Path KorKEYB-windows.zip).Path
 $bytes = [IO.File]::ReadAllBytes($zip)
 $digest = 'sha256:' + (Get-FileHash $zip).Hash.ToLowerInvariant()
 New-Item -ItemType Directory "$root/Data","$root/words" | Out-Null
-$private = 'settings.ini','Data/statistics.json','Data/history.json','Data/daily.json','Data/undo-counts.json','Data/learning.txt','Data/applications.txt','Data/dictionary.txt'
+$private = 'settings.ini','Data/statistics.json','Data/rules.json','Data/history.json','Data/daily.json','Data/undo-counts.json','Data/learning.txt','Data/applications.txt','Data/dictionary.txt'
 $files = 'KorKEYB.exe','words/NOTICE.txt','words/ru.txt','words/uk.txt','words/en.txt'
 foreach ($file in ($private + $files)) { [IO.File]::WriteAllText("$root/$file",'original') }
 $rejected = $false

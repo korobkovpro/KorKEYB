@@ -41,6 +41,7 @@ internal sealed partial class Personal
         foreach (var entry in Words)
             if (entry.Value < 3 && !Cancellations.ContainsKey(entry.Key))
                 Cancellations[entry.Key] = entry.Value;
+        LoadRules();
     }
 
     static bool ValidTime(string value)
@@ -52,6 +53,7 @@ internal sealed partial class Personal
 
     void SaveDetails()
     {
+        Write("rules.json",Json.Serialize(Rules));
         Write("daily.json", Json.Serialize(Days));
         Write("undo-counts.json", Json.Serialize(Cancellations));
         Write("history.json", Json.Serialize(History));
@@ -95,12 +97,13 @@ internal sealed partial class Personal
     {
         if (!SafeWord(original) || !SafeWord(result) || original == result) return;
         entry.Original = original; entry.Result = result;
+        Observe(entry);
         History.Insert(0, entry);
         if (History.Count > HistoryLimit) History.RemoveRange(HistoryLimit, History.Count - HistoryLimit);
         Changed();
     }
     public void ClearHistory() { HistoryGeneration++; History.Clear(); Changed(); Save(); }
-    public void Hit() { Protected++; Day(DayKey(DateTime.Now)).Protected++; Changed(); }
+    public void Hit(string key) { GetRule(key).Hits++; Protected++; Day(DayKey(DateTime.Now)).Protected++; Changed(); }
     public void Changed() { Dirty = true; Revision++; }
     public void Cancel(string original, Correction entry = null)
     {
@@ -117,16 +120,101 @@ internal sealed partial class Personal
         int kind;
         Words.TryGetValue(original, out kind);
         if (kind < 3) Words[original] = Math.Min(count, 2);
+        if (count>=2 && Rules.ContainsKey(original)) { Rules[original].Confirmed=false; IndexRules(); }
     }
     public void Exclude(string word)
     {
+        if(Rules.ContainsKey(word)) { Rules[word].Confirmed=false; IndexRules(); }
         Words[word] = 3;
         Changed(); Save();
     }
     public void Forget(string word, bool application)
     {
-        if (application) Apps.Remove(word);
-        else { Words.Remove(word); Cancellations.Remove(word); }
-        Changed(); Save();
+        RemoveEntry(word,application); Changed(); Save();
+    }
+    public void RemoveEntry(string word, bool application)
+    {
+        if(application) Apps.Remove(word);
+        else { Words.Remove(word); Cancellations.Remove(word); Rules.Remove(word); IndexRules(); }
+    }
+}
+internal sealed class Rule
+{
+    public string Result;
+    public bool Confirmed, User;
+    public long Auto, Manual, Hits;
+}
+
+internal sealed partial class Personal
+{
+    public readonly Dictionary<string,Rule> Rules = new Dictionary<string,Rule>(StringComparer.Ordinal);
+    readonly HashSet<string> prefixes = new HashSet<string>(StringComparer.Ordinal);
+
+    void IndexRules()
+    {
+        prefixes.Clear();
+        foreach (var item in Rules.Where(x=>x.Value.Confirmed))
+            for(int i=1;i<=item.Key.Length;i++) prefixes.Add(item.Key.Substring(0,i));
+    }
+    public bool WaitForBoundary(string text) { return prefixes.Contains(text); }
+    public string ReplacementFor(string text)
+    {
+        Rule r;
+        return Rules.TryGetValue(text,out r) && r.Confirmed && !Blocks(text,false) ? r.Result : null;
+    }
+    void LoadRules()
+    {
+        if(File.Exists(Path.Combine(folder,"rules.json"))) {
+            var entries=Json.Deserialize<Dictionary<string,Rule>>(Read("rules.json"));
+            foreach(var item in entries) {
+                var r=item.Value;
+                if(r==null || String.IsNullOrWhiteSpace(item.Key) ||
+                    (r.Confirmed && (!SafeWord(item.Key) || !SafeWord(r.Result) || r.Result==item.Key)))
+                    throw new InvalidDataException();
+                Rules.Add(item.Key,r);
+            }
+        } else {
+            foreach(var item in History.AsEnumerable().Reverse()) Observe(item);
+            Dirty=true;
+        }
+        IndexRules();
+    }
+    public Rule GetRule(string key)
+    {
+        Rule r;
+        if(!Rules.TryGetValue(key,out r)) Rules.Add(key,r=new Rule());
+        return r;
+    }
+    void Observe(Correction entry)
+    {
+        var r=GetRule(entry.Original);
+        if(!r.Confirmed && (String.IsNullOrEmpty(r.Result) || !entry.Undone)) {
+            if(r.Result!=entry.Result) { r.Auto=0; r.Manual=0; }
+            r.Result=entry.Result;
+        }
+        if(r.Result==entry.Result) {
+            if(entry.Automatic) r.Auto++; else r.Manual++;
+        }
+    }
+    public void Confirm(string key,string result,bool edited)
+    {
+        if(!SafeWord(key) || !SafeWord(result) || key==result) throw new ArgumentException("Invalid rule");
+        var r=GetRule(key);
+        if(r.Result!=result) { r.Auto=0; r.Manual=0; }
+        r.Result=result; r.Confirmed=true; r.User|=edited;
+        Words.Remove(key); Cancellations.Remove(key);
+        IndexRules(); Changed(); Save();
+    }
+    public bool Matches(string key,int filter)
+    {
+        Rule r; Rules.TryGetValue(key,out r);
+        int state; Words.TryGetValue(key,out state);
+        switch(filter) {
+            case 1: return (r!=null && r.Auto>0) || state==2;
+            case 2: return (r!=null && (r.Manual>0 || r.User)) || state==3;
+            case 3: return state>=2;
+            case 4: return state<2 && (r==null || !r.Confirmed);
+            default: return true;
+        }
     }
 }

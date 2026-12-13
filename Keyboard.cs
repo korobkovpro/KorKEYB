@@ -285,7 +285,7 @@ internal sealed partial class Keyboard : IDisposable
         if (unchecked(input.Time - pronounTime) > 6000) pendingPronoun = "";
         bool questionKey = letter == '&' && alternate == '?' && word.Length >= 5;
         if (questionKey || letter == ' ' || (Char.IsPunctuation(letter) && letter != '\'' &&
-            (!Char.IsLetter(alternate) || (currentWords.Contains(word.ToString()) &&
+            (!Char.IsLetter(alternate) || Data.ReplacementFor(word.ToString()) != null || (currentWords.Contains(word.ToString()) &&
              !ContinuesWord(other, alternate, language == English ? PartnerWords : englishWords)))))
         {
             if (@"@:\_-".IndexOf(letter) >= 0 || (letter == 47 && currentWords.Contains(word.ToString()))) special = true;
@@ -560,11 +560,23 @@ internal sealed partial class Keyboard : IDisposable
             return false;
 
         bool fromEnglish = language == English;
-        var target = fixCase ? layout : FindLayout(fromEnglish ? Partner : English);
+        string original = word.ToString();
+        if (automatic && pendingLetter && Data.WaitForBoundary(original)) return false;
+        string pinned = automatic && !pendingLetter ? Data.ReplacementFor(original) : null;
+        int outputLanguage = fixCase ? language : (fromEnglish ? Partner : English);
+        if (pinned != null) {
+            bool latin = pinned.Any(c => c < 128 && Char.IsLetter(c));
+            bool cyrillic = pinned.Any(c => c >= 0x400 && c <= 0x52f);
+            if (latin != cyrillic) outputLanguage = latin ? English : Partner;
+            else outputLanguage = language;
+            if (outputLanguage == Partner &&
+                pinned.IndexOfAny((Russian ? "іІїЇєЄґҐ" : "ыЫэЭъЪёЁ").ToCharArray()) >= 0)
+                return false;
+        }
+        var target = outputLanguage == language ? layout : FindLayout(outputLanguage);
         if (target == IntPtr.Zero)
             return false;
 
-        string original = word.ToString();
         var converted = new StringBuilder();
         foreach (var key in keys)
         {
@@ -574,44 +586,45 @@ internal sealed partial class Keyboard : IDisposable
             converted.Append(letter);
         }
 
-        string corrected = converted.ToString();
+        string corrected = pinned ?? converted.ToString();
         if (automatic)
         {
             var sourceWords = fromEnglish ? englishWords : PartnerWords;
             var targetWords = fromEnglish ? PartnerWords : englishWords;
             if (ExcludedApp(focus)) return false;
             if (Data.Blocks(original, pendingLetter)) {
-                if (!pendingLetter) { Data.Hit(); }
+                if (!pendingLetter) { Data.Hit(original); }
                 return false;
             }
-            // After one undo wait for a complete, dictionary-confirmed word.
-            if (Data.Words.ContainsKey(original) && !targetWords.Contains(corrected)) return false;
-            bool doubled = original.Length >= 3 && Char.IsUpper(original[0]) &&
-                Char.IsUpper(original[1]) && original.Skip(2).All(Char.IsLower);
-            // A leading apostrophe can be a Cyrillic letter on the destination layout.
-            bool leadingLetter = original.Length == 3 && original[0] == (char)39 &&
-                original.Skip(1).All(Char.IsLower) && corrected.All(Char.IsLetter);
-            bool shortStart = !pendingLetter && (firstWord || afterQuestion || leadingLetter) && fromEnglish &&
-                original.Length == 3 && Char.IsLower(original[2]) &&
-                (leadingLetter || (original.All(Char.IsLetter) && (Char.IsUpper(original[0]) || original.All(Char.IsLower)))) &&
-                !sourceWords.CanStartWord(original) &&
-                targetWords.IsFrequent(corrected);
-            if (fixCase || (shortStart && doubled))
-                corrected = corrected[0] + corrected.Substring(1).ToLowerInvariant();
-            if (!fixCase && !shortStart) {
-                if (original.Length > 1 && original.All(Char.IsUpper)) return false;
-                if (original.Skip(1).Any(Char.IsUpper) && original.Any(Char.IsLower)) return false;
-                if (knownRun >= 2 && (original.Length < 4 || !targetWords.Contains(corrected))) return false;
-                if (!pendingLetter && !targetWords.Contains(corrected) && sourceWords.NearCommonWord(original)) return false;
-                bool questionEvidence = fromEnglish && pendingSuffix == "?" && original.Length >= 8;
-                if (!sourceWords.Favors(original, corrected, targetWords, pendingLetter, firstWord && !questionEvidence))
-                    return false;
+            if (pinned == null) {
+                // After one undo wait for a complete, dictionary-confirmed word.
+                if (Data.Words.ContainsKey(original) && !targetWords.Contains(corrected)) return false;
+                bool doubled = original.Length >= 3 && Char.IsUpper(original[0]) &&
+                    Char.IsUpper(original[1]) && original.Skip(2).All(Char.IsLower);
+                // A leading apostrophe can be a Cyrillic letter on the destination layout.
+                bool leadingLetter = original.Length == 3 && original[0] == (char)39 &&
+                    original.Skip(1).All(Char.IsLower) && corrected.All(Char.IsLetter);
+                bool shortStart = !pendingLetter && (firstWord || afterQuestion || leadingLetter) && fromEnglish &&
+                    original.Length == 3 && Char.IsLower(original[2]) &&
+                    (leadingLetter || (original.All(Char.IsLetter) && (Char.IsUpper(original[0]) || original.All(Char.IsLower)))) &&
+                    !sourceWords.CanStartWord(original) &&
+                    targetWords.IsFrequent(corrected);
+                if (fixCase || (shortStart && doubled))
+                    corrected = corrected[0] + corrected.Substring(1).ToLowerInvariant();
+                if (!fixCase && !shortStart) {
+                    if (original.Length > 1 && original.All(Char.IsUpper)) return false;
+                    if (original.Skip(1).Any(Char.IsUpper) && original.Any(Char.IsLower)) return false;
+                    if (knownRun >= 2 && (original.Length < 4 || !targetWords.Contains(corrected))) return false;
+                    if (!pendingLetter && !targetWords.Contains(corrected) && sourceWords.NearCommonWord(original)) return false;
+                    bool questionEvidence = fromEnglish && pendingSuffix == "?" && original.Length >= 8;
+                    if (!sourceWords.Favors(original, corrected, targetWords, pendingLetter, firstWord && !questionEvidence))
+                        return false;
+                }
             }
         }
-
         int erase = original.Length + trailing.Length - (pendingLetter ? 1 : 0);
         string suffix = trailing + pendingSuffix;
-        bool includePronoun = automatic && fromEnglish && !fixCase && pendingPronoun.Length != 0 &&
+        bool includePronoun = pinned == null && automatic && fromEnglish && !fixCase && pendingPronoun.Length != 0 &&
             original.Length >= 3 && PartnerWords.Contains(corrected);
         string before = includePronoun ? pendingPronoun + " " : "";
         string after = includePronoun ? pendingTranslation + " " : "";

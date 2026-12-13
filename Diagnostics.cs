@@ -20,7 +20,11 @@ internal sealed class Diagnostics : Form
     Label status, periodText, autoText, manualText, info, emptyHistory, emptyWords, learned;
     Panel autoBar, manualBar;
     DataGridView history, words;
-    TextBox search, input;
+    TextBox search;
+    readonly Button[] filters = new Button[5];
+    int filterIndex;
+    Button editRule, confirmRule, blockRule, deleteRule;
+    Label matched;
 
     int U(int n) { return (int)Math.Round(n*scale, MidpointRounding.AwayFromZero); }
     Rectangle Box(int x,int y,int w,int h) { return Rectangle.FromLTRB(U(x),U(y),U(x+w),U(y+h)); }
@@ -72,15 +76,17 @@ internal sealed class Diagnostics : Form
         grid.ColumnHeadersDefaultCellStyle=new DataGridViewCellStyle { BackColor=Color.FromArgb(54,61,73),
             ForeColor=muted, Font=Face(12,true), Padding=new Padding(U(6),0,0,0), SelectionBackColor=panel };
         for(int i=0;i<headings.Length;i++) {
-            DataGridViewColumn col = i==headings.Length-1 ?
+            DataGridViewColumn col = parent==pages[1] && i==headings.Length-1 ?
                 (DataGridViewColumn)new DataGridViewButtonColumn { FlatStyle=FlatStyle.Flat } : new DataGridViewTextBoxColumn();
             col.HeaderText=headings[i]; col.FillWeight=widths[i]; col.SortMode=DataGridViewColumnSortMode.NotSortable;
             grid.Columns.Add(col);
         }
+        if(parent==pages[1]) {
         var style=grid.Columns[headings.Length-1].DefaultCellStyle;
         style.ForeColor=style.SelectionForeColor=accent;
         style.BackColor=style.SelectionBackColor=Color.FromArgb(32,53,76);
         style.Padding=new Padding(U(3),U(4),U(3),U(4));
+        }
         parent.Controls.Add(grid);
         return grid;
     }
@@ -95,7 +101,7 @@ internal sealed class Diagnostics : Form
         FormBorderStyle=FormBorderStyle.FixedDialog; ShowInTaskbar=false; MaximizeBox=MinimizeBox=false;
         StartPosition=FormStartPosition.CenterParent; ClientSize=new Size(U(776),U(508));
         KeyPreview=true; KeyDown+=delegate(object s,KeyEventArgs e){if(e.KeyCode==Keys.Escape) Close();};
-        string[] names={"Статистика","История исправлений","Словарь и обучение"};
+        string[] names={"Статистика","История исправлений","Персональный словарь"};
         for(int i=0;i<3;i++) {
             int n=i;
             tabs[i]=ActionButton(this,names[i],24+246*i,20,236,38,delegate{OpenPage(n);});
@@ -172,7 +178,7 @@ internal sealed class Diagnostics : Form
         manualBar.Bounds=new Rectangle(width,U(218),total==0 ? 0 : U(728)-width,U(9));
         autoText.Text="Автоматически   "+t.Automatic;
         manualText.Text="Вручную   "+t.Manual;
-        learned.Text="Сработали исключения слов   "+t.Protected+"       •       Сейчас выучено слов   "+data.Words.Count(x=>x.Value==2);
+        learned.Text="Сработали исключения   "+t.Protected+"       •       Выучено исключений   "+data.Words.Count(x=>x.Value==2)+"       •       Закреплено правил   "+data.Rules.Count(x=>x.Value.Confirmed);
         info.Text="Доля отмен показывает, сколько автоисправлений вы отменили двойным Shift.\nОтмена учитывается в день исходного исправления.";
         Notice("По дням учитываются только исправления начиная с версии 1.2.0.");
     }
@@ -221,52 +227,150 @@ internal sealed class Diagnostics : Form
     void BuildDictionary()
     {
         var p=pages[2];
-        Caption(p,"Поиск по словарю",0,0,253,23,13,muted);
-        Caption(p,"Слово с учётом регистра или имя программы (.exe)",275,0,453,23,13,muted);
-        search=Field(p,"Поиск",0,27,253);
-        input=Field(p,"Новое исключение",275,27,324);
+        string[] names={"Все","Автоматические","Ручные","Исключения","На обучении"};
+        int[] widths={78,185,117,157,159};
+        int x=0;
+        for(int i=0;i<names.Length;i++) {
+            int n=i;
+            filters[i]=ActionButton(p,names[i],x,0,widths[i],32,delegate{filterIndex=n;ShowWords();});
+            x+=widths[i]+8;
+        }
+        Caption(p,"Поиск",0,43,54,34,13,muted);
+        search=Field(p,"Поиск по исходному слову и замене",55,43,373);
         search.TextChanged+=delegate{ShowWords();};
-        Action add=delegate {
-            string value=input.Text.Trim();
-            if(value.Length==0 || !value.Any(Char.IsLetter) || value.Any(Char.IsWhiteSpace) || value.Any(Char.IsControl)){
-                Notice("Введите одно слово без пробелов или имя программы с расширением .exe."); return;
-            }
-            if(value.EndsWith(".exe",StringComparison.OrdinalIgnoreCase)){
-                data.Apps.Add(value); data.Changed(); data.Save();
-            } else data.Exclude(value);
-            input.Clear(); search.Clear(); OpenPage(2); input.Focus();
-            Notice("«"+value+"» добавлено в исключения.");
-        };
-        ActionButton(p,"Добавить",611,27,117,34,add,true);
-        input.KeyDown+=delegate(object s,KeyEventArgs e){ if(e.KeyCode==Keys.Enter){e.SuppressKeyPress=true;add();} };
-        words=Grid(p,77,309,new[]{"Слово или программа","Источник","Отмены","Действие"},new[]{256,212,95,133});
-        emptyWords=Caption(p,"В словаре пока нет исключений.",0,184,728,60,15,muted);
-        emptyWords.TextAlign=ContentAlignment.MiddleCenter;emptyWords.BackColor=panel;emptyWords.BringToFront();
-        words.CellContentClick+=delegate(object sender,DataGridViewCellEventArgs e) {
-            if(e.RowIndex<0 || e.ColumnIndex!=3)return;
-            var row=words.Rows[e.RowIndex];
-            string key=(string)row.Cells[0].Value;
-            if(MessageBox.Show(this,"Удалить «"+key+"» из списка?",Text,MessageBoxButtons.YesNo,
-                MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
-            data.Forget(key,row.Tag!=null); OpenPage(2);
-        };
+        matched=Caption(p,"",441,43,140,34,13,muted);
+        ActionButton(p,"+ Добавить",590,43,138,34,delegate{Edit(null,false);},true);
+        words=Grid(p,89,247,new[]{"Введено","Заменить на","Источник","Состояние","Применено","Отмены"},
+            new[]{138,134,119,131,108,81});
+        words.RowTemplate.Height=(U(247)-U(35))/6;
+        words.SelectionChanged+=delegate{EnableActions();};
+        words.CellDoubleClick+=delegate(object s, DataGridViewCellEventArgs e){if(e.RowIndex>=0)EditSelected();};
+        emptyWords=Caption(p,"",0,169,728,70,15,muted);
+        emptyWords.TextAlign=ContentAlignment.MiddleCenter;
+        emptyWords.BackColor=panel;
+        editRule=ActionButton(p,"Изменить",0,348,146,36,EditSelected);
+        confirmRule=ActionButton(p,"Подтвердить",156,348,166,36,delegate {
+            string key=SelectedKey();
+            if(key==null || !data.Rules.ContainsKey(key))return;
+            data.Confirm(key,data.Rules[key].Result,false);
+            Done("Подтверждено. Правило сработает после окончания слова.",key);
+        },true);
+        blockRule=ActionButton(p,"Запретить замену",332,348,225,36,delegate {
+            var key=SelectedKey(); if(key==null)return;
+            data.Exclude(key); Done("Замена запрещена. Двойной Shift по-прежнему доступен.",key);
+        });
+        deleteRule=ActionButton(p,"Удалить",567,348,161,36,delegate {
+            string key=SelectedKey(); if(key==null)return;
+            bool app=IsApp();
+            if(MessageBox.Show(this,"Забыть «"+key+"»? История останется, а для слова снова будет действовать обычное распознавание.",
+                Text,MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+            data.Forget(key,app); OpenPage(2);
+        });
     }
-    void ShowWords()
+    string SelectedKey()
     {
+        return words.SelectedRows.Count==0 ? null : (string)words.SelectedRows[0].Cells[0].Value;
+    }
+    bool IsApp() { return words.SelectedRows.Count!=0 && words.SelectedRows[0].Tag!=null; }
+    void EnableActions()
+    {
+        if(editRule==null)return;
+        string key=SelectedKey();
+        bool word=key!=null && !IsApp();
+        Rule r=null;
+        if(word)data.Rules.TryGetValue(key,out r);
+        editRule.Enabled=deleteRule.Enabled=key!=null;
+        confirmRule.Enabled=word && r!=null && !r.Confirmed && Personal.SafeWord(r.Result);
+        blockRule.Enabled=word && !data.Blocks(key,false);
+        foreach(var b in new[]{editRule,confirmRule,blockRule,deleteRule})
+            b.BackColor=!b.Enabled ? Color.FromArgb(114,122,135) : b==confirmRule ? accent : Color.FromArgb(52,59,71);
+    }
+    void Done(string message,string key)
+    {
+        revision=data.Revision;
+        filterIndex=0; search.Clear(); ShowWords(key); Notice(message);
+    }
+    void EditSelected()
+    {
+        var key=SelectedKey();
+        if(key!=null) Edit(key,IsApp());
+    }
+    void Edit(string old,bool app)
+    {
+        using(var form=new Form { Text=old==null ? "Добавить запись" : "Изменить запись", Font=Font,
+            AutoScaleMode=AutoScaleMode.None, StartPosition=FormStartPosition.CenterParent, BackColor=BackColor,
+            ForeColor=ForeColor, ClientSize=new Size(U(466),U(305)), FormBorderStyle=FormBorderStyle.FixedDialog,
+            MaximizeBox=false, MinimizeBox=false, ShowInTaskbar=false }) {
+            Caption(form,"Исходное слово или имя программы (.exe)",20,12,426,25,14,ForeColor);
+            var source=Field(form,"Исходное слово",20,42,426);
+            source.Text=old??"";
+            Caption(form,"Правильное написание",20,88,426,24,14,ForeColor);
+            var target=Field(form,"Правильное написание",20,118,426);
+            Rule current;
+            if(old!=null && !app && !data.Blocks(old,false) && data.Rules.TryGetValue(old,out current))
+                target.Text=current.Result??"";
+            Caption(form,"Оставьте второе поле пустым для запрета замены. Заполните его, чтобы закрепить правило. Регистр важен.",20,159,426,52,13,muted);
+            var warning=Caption(form,"",20,211,426,38,12,Color.Wheat);
+            var cancel=ActionButton(form,"Отмена",147,253,135,34,delegate{form.Close();});
+            var save=ActionButton(form,"Сохранить",292,253,154,34,delegate{
+                string key=source.Text.Trim(), value=target.Text.Trim();
+                bool isApp=key.EndsWith(".exe",StringComparison.OrdinalIgnoreCase);
+                if(!key.Any(Char.IsLetter) || key.Any(Char.IsWhiteSpace) || key.Any(Char.IsControl)) {
+                    warning.Text="Введите одно слово или имя файла без пробелов."; return;
+                }
+                if(value.Length!=0 && (isApp || key==value || !Personal.SafeWord(key) || !Personal.SafeWord(value))) {
+                    warning.Text="Для замены укажите два разных слова без пробелов и цифр."; return;
+                }
+                if((old!=key || app!=isApp) && (data.Words.ContainsKey(key) || data.Rules.ContainsKey(key) ||
+                    (data.Apps.Contains(key) && !(app && String.Equals(old,key,StringComparison.OrdinalIgnoreCase))))){
+                    warning.Text="Такая запись уже есть. Выберите её в словаре.";return;
+                }
+                if(old!=null && (old!=key || app!=isApp))data.RemoveEntry(old,app);
+                if(isApp){data.Apps.Add(key);data.Changed();data.Save();}
+                else if(value.Length==0)data.Exclude(key);
+                else data.Confirm(key,value,true);
+                form.Close(); Done(value.Length==0 ? "Исключение сохранено." : "Правило сохранено и подтверждено.",key);
+            },true);
+            form.CancelButton=cancel;form.AcceptButton=save;
+            form.Shown+=delegate{if(old==null)source.Focus();else target.Focus();};
+            form.ShowDialog(this);
+        }
+    }
+    void ShowWords(string select=null)
+    {
+        string previous=select??SelectedKey();
+        for(int i=0;i<filters.Length;i++)filters[i].BackColor=i==filterIndex ? blue : panel;
         words.Rows.Clear();
         string filter=search.Text.Trim();
-        foreach(var entry in data.Words.OrderBy(x=>x.Key)) {
-            if(entry.Key.IndexOf(filter,StringComparison.OrdinalIgnoreCase)<0)continue;
-            int n; data.Cancellations.TryGetValue(entry.Key,out n);
-            words.Rows.Add(entry.Key,entry.Value==3 ? "Вручную" : entry.Value==2 ? "Выучено" : "Обучение · 1 из 2",n,"Удалить");
+        foreach(var key in data.Words.Keys.Union(data.Rules.Keys,StringComparer.Ordinal).OrderBy(x=>x)) {
+            if(!data.Matches(key,filterIndex)) continue;
+            Rule r; if(!data.Rules.TryGetValue(key,out r))r=new Rule();
+            string result=r.Result??"";
+            if(key.IndexOf(filter,StringComparison.OrdinalIgnoreCase)<0 && result.IndexOf(filter,StringComparison.OrdinalIgnoreCase)<0)continue;
+            int n,kind;data.Cancellations.TryGetValue(key,out n);data.Words.TryGetValue(key,out kind);
+            bool blocked=kind>=2;
+            string source=kind==3 || r.User ? "Вручную" : kind==2 ? "Выучено" :
+                r.Manual>0 ? (r.Auto>0 ? "Оба способа" : "Вручную") : "Авто";
+            string state=blocked ? "Исключение" : r.Confirmed ? "Закреплено" : kind==1 ? "Отмена 1 из 2" : "На обучении";
+            int i=words.Rows.Add(key,blocked ? "Не изменять" : result.Length>0 ? result : "—",source,state,
+                blocked ? r.Hits : r.Auto+r.Manual,n);
+            var row=words.Rows[i];
+            row.Cells[3].Style.ForeColor=blocked ? Color.Wheat : r.Confirmed ? Color.FromArgb(126,205,179) : accent;
+            row.Cells[4].ToolTipText=blocked ? "Срабатывания исключения" : "Авто: "+r.Auto+"   Вручную: "+r.Manual;
         }
-        foreach(var name in data.Apps.OrderBy(x=>x))
-            if(name.IndexOf(filter,StringComparison.OrdinalIgnoreCase)>=0)
-                words.Rows[words.Rows.Add(name,"Программа","—","Удалить")].Tag=true;
-        words.ClearSelection();
+        if(filterIndex==0 || filterIndex==2 || filterIndex==3)
+            foreach(var name in data.Apps.OrderBy(x=>x))
+                if(name.IndexOf(filter,StringComparison.OrdinalIgnoreCase)>=0)
+                    words.Rows[words.Rows.Add(name,"Не изменять","Программа","Исключение","—","—")].Tag=true;
         words.Visible=words.Rows.Count!=0;
         emptyWords.Visible=words.Rows.Count==0;
-        emptyWords.Text=filter.Length==0 ? "В словаре пока нет исключений." : "Ничего не найдено.";
-        Notice("После двух отмен слово становится исключением. В исключённых программах работает двойной Shift.");
+        emptyWords.Text=filter.Length==0 ? "В этой группе пока нет записей." : "Ничего не найдено.";
+        matched.Text="Записей: "+words.Rows.Count;
+        if(words.Rows.Count>0) {
+            var selected=words.Rows.Cast<DataGridViewRow>().FirstOrDefault(row=>(string)row.Cells[0].Value==previous)??words.Rows[0];
+            words.CurrentCell=selected.Cells[0]; selected.Selected=true;
+        }
+        EnableActions();
+        Notice("Выберите строку. Только закреплённые правила имеют приоритет над обычным распознаванием.");
     }
 }
