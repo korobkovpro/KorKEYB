@@ -7,7 +7,7 @@ Copy-Item -LiteralPath (Join-Path $root 'words') -Destination $testFolder -Recur
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $wpf = Join-Path (Split-Path $compiler) 'WPF'
 $testExe = Join-Path $testFolder 'Replay.exe'
-& $compiler /nologo /platform:x64 /target:exe /define:REPLAY /main:Keyboard /codepage:65001 /reference:System.Web.Extensions.dll /reference:System.Windows.Forms.dll "/reference:$wpf\UIAutomationClient.dll" "/reference:$wpf\UIAutomationTypes.dll" "/reference:$wpf\WindowsBase.dll" "/out:$testExe" "$PSScriptRoot\Replay.cs" "$root\Keyboard.cs" "$root\WordModel.cs" "$root\CaretWord.cs"
+& $compiler /nologo /platform:x64 /target:exe /define:REPLAY /main:Keyboard /codepage:65001 /reference:System.Web.Extensions.dll /reference:System.Windows.Forms.dll "/reference:$wpf\UIAutomationClient.dll" "/reference:$wpf\UIAutomationTypes.dll" "/reference:$wpf\WindowsBase.dll" "/out:$testExe" "$PSScriptRoot\Replay.cs" "$root\Keyboard.cs" "$root\Activity.cs" "$root\WordModel.cs" "$root\CaretWord.cs"
 if ($LASTEXITCODE -ne 0) { throw 'Test compilation failed' }
  & $testExe
 if ($LASTEXITCODE) { throw "Regression test failed" }

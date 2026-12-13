@@ -46,7 +46,11 @@ internal sealed partial class Keyboard
             char actual = Translate(new Key { VirtualKey = c, Shift = shifted }, active);
             if (!k.ProcessKey(new HookKey { VirtualKey = c, Time = time += 80 })) output += actual;
         }
-        if (cancel) k.ManualTrackedCorrection();
+        if (cancel) {
+            k.ManualTrackedCorrection();
+            if (k.Data.History.Count != 1 || !k.Data.History[0].Undone || k.Data.Undone != 1)
+                throw new Exception("Undo did not mark the correction");
+        }
         if (output != expected) throw new Exception(input + " => " + output + " expected " + expected);
         passed++;
     }
@@ -107,6 +111,31 @@ internal sealed partial class Keyboard
         saved.Load(dir);
         if (!saved.Blocks("ghbdtn", false) || saved.Blocks("Ghbdtn", false) || saved.Undone != 2)
             throw new Exception("Learning persistence");
+        var now = new DateTime(2026,12,13,12,0,0);
+        var sample = new Personal();
+        sample.Auto = 5; sample.Manual = 10;
+        var hit = sample.Record(true, now);
+        sample.Remember(hit, "Gbitn", "Пишет");
+        sample.Cancel("Gbitn", hit); sample.Cancel("Gbitn", hit);
+        sample.Record(false, now.AddDays(-6)); sample.Record(false, now.AddDays(-7));
+        sample.Record(false, now.AddDays(-30));
+        if (sample.Period(1,now).Undone != 1 || sample.Period(7,now).Manual != 1 ||
+            sample.Period(30,now).Manual != 2 || sample.Period(0,now).Manual != 13 ||
+            !sample.History[0].Undone) throw new Exception("Periods or undo");
+        sample.Exclude(hit.Original);
+        if (!sample.Blocks("Gbitn",false) || sample.Blocks("gbitn",false)) throw new Exception("History action");
+        sample.Remember(sample.Record(false, now), "two words", "два слова");
+        if (sample.History.Count != 1) throw new Exception("Phrase stored");
+        var edit = saved.Record(false, now);
+        saved.Remember(edit, "Vyt", "Мне");
+        saved.Exclude(edit.Original);
+        var copy = new Personal(); copy.Load(dir);
+        if (copy.History.Count != 1 || !copy.Blocks("Vyt",false) || copy.Cancellations["ghbdtn"] != 2)
+            throw new Exception("History persistence");
+        copy.ClearHistory();
+        var cleared = new Personal(); cleared.Load(dir);
+        if (cleared.History.Count != 0 || cleared.Manual != 1 || !cleared.Blocks("Vyt",false))
+            throw new Exception("History cleanup");
         Console.WriteLine("PASS " + passed + " layout cases and learning");
     }
 }

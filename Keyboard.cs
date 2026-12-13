@@ -366,6 +366,33 @@ internal sealed partial class Keyboard : IDisposable
         return target.CanStartWord(mapped.Append(next).ToString());
     }
 
+    private Correction Track(IntPtr focus, bool automatic, string original, string result)
+    {
+        var entry = Data.Record(automatic, DateTime.Now);
+        if (!Personal.SafeWord(original) || !Personal.SafeWord(result)) return entry;
+#if REPLAY
+        Data.Remember(entry, original, result);
+#else
+        // Validate the field outside the keyboard callback. Keep only counts if uncertain.
+        var ui = dispatcher;
+        if (ui == null) return entry;
+        int generation = Data.HistoryGeneration;
+        ThreadPool.QueueUserWorkItem(delegate {
+            try {
+                IntPtr current, layout;
+                if (!GetTarget(out current, out layout) || focus != current || IsPassword(focus)) return;
+                var field = AutomationElement.FocusedElement;
+                if (field == null || field.Current.IsPassword ||
+                    !GetTarget(out current, out layout) || current != focus) return;
+                ui.BeginInvoke((Action)delegate {
+                    if (generation == Data.HistoryGeneration) Data.Remember(entry, original, result);
+                });
+            } catch (Exception) { /* No word history for inaccessible controls. */ }
+        });
+#endif
+        return entry;
+    }
+
     private void ManualTrackedCorrection()
     {
         IntPtr focus, layout;
@@ -380,10 +407,14 @@ internal sealed partial class Keyboard : IDisposable
                 word.Clear();
                 word.Append(previous.SourceText);
                 switchContext = 0;
-                if (previous.Automatic) Data.Cancel(previous.Before.Length == 0 ? previous.SourceText : previous.Before.TrimEnd());
-                else { Data.Manual++; Data.Dirty = true; }
+                var reversed = previous.Reverse();
+                if (previous.Automatic) Data.Cancel(previous.Before.Length == 0 ? previous.SourceText : previous.Before.TrimEnd(), previous.Entry);
+                else {
+                    if (previous.Entry != null) previous.Entry.Undone = true;
+                    reversed.Entry = Track(focus, false, previous.TargetText, previous.SourceText);
+                }
                 convertedWord = true;
-                undo = previous.Reverse();
+                undo = reversed;
                 lastLayout = previous.Source;
             }
             return;
@@ -447,7 +478,9 @@ internal sealed partial class Keyboard : IDisposable
                     return;
                 if (!Replace(focus, layout, 0, converted, target))
                     atCaret.RestoreCaret();
-                else dispatcher.BeginInvoke((Action)delegate { Data.Manual++; Data.Dirty = true; });
+                else dispatcher.BeginInvoke((Action)delegate {
+                    Track(focus, false, atCaret.Text, converted);
+                });
             }
             catch (Exception error)
             {
@@ -548,7 +581,7 @@ internal sealed partial class Keyboard : IDisposable
             var targetWords = fromEnglish ? PartnerWords : englishWords;
             if (ExcludedApp(focus)) return false;
             if (Data.Blocks(original, pendingLetter)) {
-                if (!pendingLetter) { Data.Protected++; Data.Dirty = true; }
+                if (!pendingLetter) { Data.Hit(); }
                 return false;
             }
             // After one undo wait for a complete, dictionary-confirmed word.
@@ -586,12 +619,13 @@ internal sealed partial class Keyboard : IDisposable
             return false;
 
         pendingPronoun = "";
-        if (automatic) Data.Auto++; else Data.Manual++;
+        var entry = Track(focus, automatic, before.Length == 0 ? original : before.TrimEnd(),
+            after.Length == 0 ? corrected : after.TrimEnd());
         Data.Dirty = true;
         knownRun = 0;
         // Keep the whole word and its physical keys if typing continues after an early conversion.
         undo = new Replacement {
-            Before = before, After = after,
+            Entry = entry, Before = before, After = after,
             Automatic = automatic, Source = layout, Target = target, SourceText = original, TargetText = corrected
         };
         word.Clear();
@@ -703,6 +737,7 @@ internal sealed partial class Keyboard : IDisposable
     private sealed class Replacement
     {
         public string Before = "", After = "";
+        public Correction Entry;
         public bool Automatic;
         public IntPtr Source, Target;
         public string SourceText, TargetText;
@@ -772,7 +807,7 @@ internal sealed partial class Keyboard : IDisposable
 
 
 
-internal sealed class Personal
+internal sealed partial class Personal
 {
     public long Auto, Manual, Undone, Protected;
     public readonly Dictionary<string,int> Words = new Dictionary<string,int>(StringComparer.Ordinal);
@@ -810,6 +845,7 @@ internal sealed class Personal
             }
             foreach (string word in Lines(Read("dictionary.txt"))) Words[word] = 3;
             foreach (string app in Lines(Read("applications.txt"))) Apps.Add(app);
+            LoadDetails();
         } catch (Exception) {
             folder = null;
             Error = "Не удалось прочитать Data. Запись приостановлена.";
@@ -859,6 +895,7 @@ internal sealed class Personal
             Write("applications.txt", String.Join(Environment.NewLine, Apps));
             Write("statistics.json", new System.Web.Script.Serialization.JavaScriptSerializer()
                 .Serialize(new { automatic = Auto, manual = Manual, undone = Undone, @protected = Protected }));
+            SaveDetails();
             Dirty = false; Error = "";
         } catch (Exception ex) {
             retry = DateTime.UtcNow.AddSeconds(3);
@@ -867,14 +904,6 @@ internal sealed class Personal
         }
     }
 
-    public void Cancel(string original)
-    {
-        Undone++; Dirty = true;
-        if (!original.Any(Char.IsLetter) || original.Length > 64) return;
-        int count;
-        Words.TryGetValue(original, out count);
-        if (count < 2) Words[original] = count + 1;
-    }
     public bool Blocks(string word, bool typing)
     {
         int count;
