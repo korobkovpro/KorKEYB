@@ -8,3 +8,5 @@
 *.suo
 /source-watch.json
 /source-watch.json.tmp
+/Data/
+/backup_*/

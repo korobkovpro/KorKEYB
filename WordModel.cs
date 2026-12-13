@@ -47,8 +47,22 @@ internal sealed class WordModel
         return ranks.ContainsKey(Normalize(word));
     }
 
-    public bool Favors(string original, string candidate, WordModel target, bool typing)
+    public bool IsFrequent(string text)
     {
+        int rank;
+        return ranks.TryGetValue(Normalize(text), out rank) && rank <= 100;
+    }
+
+    public bool CanStartWord(string text)
+    {
+        return Contains(text) || prefixes.Contains(Normalize(text));
+    }
+
+    public bool Favors(string original, string candidate, WordModel target, bool typing, bool firstWord = false)
+    {
+        // At the start of input, wait for a delimiter and require a common dictionary match.
+        if (firstWord && (typing || candidate.Length < 4))
+            return false;
         if (candidate.Length < (typing ? 5 : 1) || Contains(original))
             return false;
 
@@ -56,17 +70,32 @@ internal sealed class WordModel
         int rank;
         if (target.ranks.TryGetValue(normalized, out rank))
         {
-            if (typing)
-                return rank <= 2500 && !prefixes.Contains(Normalize(original));
+            if (typing || firstWord)
+                return rank <= (firstWord && candidate.Length >= 5 ? 15000 : 2500) &&
+                    !prefixes.Contains(Normalize(original));
             return candidate.Length > 2 || rank <= (candidate.Length == 1 ? 500 : 1500);
         }
 
-        if (typing || candidate.Length < 5 || !Available || !target.Available ||
+        if (firstWord || typing || candidate.Length < 5 || !Available || !target.Available ||
             !normalized.All(letter => InAlphabet(letter, target.language) || letter == '\''))
             return false;
 
         double candidateScore = target.Score(normalized);
         return candidateScore >= -3.35 && candidateScore - Score(Normalize(original)) >= 1.25;
+    }
+
+    // A transposition or extra letter is weak evidence for a layout change.
+    public bool NearCommonWord(string text)
+    {
+        if (text.Length < 5 || text.Length > 24) return false;
+        for (int i = 0; i < text.Length; i++) {
+            int rank;
+            if (ranks.TryGetValue(text.Remove(i, 1), out rank) && rank <= 15000) return true;
+            if (i + 1 == text.Length) break;
+            var swapped = text.Substring(0, i) + text[i+1] + text[i] + text.Substring(i+2);
+            if (ranks.TryGetValue(swapped, out rank) && rank <= 15000) return true;
+        }
+        return false;
     }
 
     private void Learn(string word, double weight)
@@ -114,6 +143,3 @@ internal sealed class WordModel
         return word.Replace('\u2019', '\'').Replace('\u02bc', '\'');
     }
 }
-
-
-

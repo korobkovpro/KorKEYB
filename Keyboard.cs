@@ -1,3 +1,4 @@
+using System.IO;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -24,6 +25,37 @@ internal sealed class Keyboard : IDisposable
     private readonly HookProc keyCallback;
     private readonly HookProc mouseCallback;
     private IntPtr keyHook, mouseHook, lastFocus, lastLayout;
+    public readonly Personal Data = new Personal();
+    private bool afterQuestion;
+    private int switchContext;
+    private int knownRun;
+    private bool special;
+    public bool EditingDictionary { get; set; }
+    private IntPtr appFocus;
+    private string appName;
+    private bool ExcludedApp(IntPtr focus)
+    {
+        if (Data.Apps.Count == 0) return false;
+        if (focus != appFocus) {
+            uint pid;
+            WindowProcess(focus, out pid);
+            try {
+                using (var process = System.Diagnostics.Process.GetProcessById((int)pid))
+                    appName = process.ProcessName + ".exe";
+            } catch (Exception) { appName = ""; }
+            appFocus = focus;
+        }
+        return Data.Apps.Contains(appName);
+    }
+    [DllImport("user32.dll", EntryPoint="GetWindowThreadProcessId")]
+    private static extern uint WindowProcess(IntPtr window, out uint pid);
+    // Only reconsider these spellings after the following word confirms the layout.
+    private static readonly Dictionary<string,string> pronouns = new Dictionary<string,string>(StringComparer.Ordinal) {
+        { "z", "я" }, { "Z", "Я" }, { "vs", "мы" }, { "Vs", "Мы" }
+    };
+    private string pendingPronoun = "";
+    private uint pronounTime;
+    private bool firstWord = true;
     private bool cleanBoundary = true;
     private string trailing = "";
     private bool convertedWord;
@@ -140,7 +172,7 @@ internal sealed class Keyboard : IDisposable
 
     private IntPtr OnKey(int code, IntPtr message, IntPtr data)
     {
-        if (code < 0)
+        if (code < 0 || (EditingDictionary && Form.ActiveForm != null))
             return CallNextHookEx(IntPtr.Zero, code, message, data);
 
         var input = (HookKey)Marshal.PtrToStructure(data, typeof(HookKey));
@@ -208,6 +240,10 @@ internal sealed class Keyboard : IDisposable
 
         if (focus != lastFocus || (layout != lastLayout && (undo == null || (layout != undo.Target && layout != undo.Source))))
         {
+            knownRun = 0;
+            afterQuestion = false;
+            switchContext = 0;
+            firstWord = true;
             Reset(true);
             undo = null;
         }
@@ -230,13 +266,36 @@ internal sealed class Keyboard : IDisposable
         char alternate = other == IntPtr.Zero ? '\0' : Translate(key, other);
         var currentWords = language == English ? englishWords : PartnerWords;
 
-        if (letter == ' ' || (Char.IsPunctuation(letter) && letter != '\'' &&
-            (!Char.IsLetter(alternate) || currentWords.Contains(word.ToString()))))
+        if (unchecked(input.Time - pronounTime) > 6000) pendingPronoun = "";
+        bool questionKey = letter == '&' && alternate == '?' && word.Length >= 5;
+        if (questionKey || letter == ' ' || (Char.IsPunctuation(letter) && letter != '\'' &&
+            (!Char.IsLetter(alternate) || (currentWords.Contains(word.ToString()) &&
+             !ContinuesWord(other, alternate, language == English ? PartnerWords : englishWords)))))
         {
-            if (!convertedWord && trailing.Length == 0 && word.Length != 0 && !key.Shift &&
-                Correct(focus, layout, true, false, letter.ToString()))
+            if (@"@:\_-".IndexOf(letter) >= 0 || (letter == 47 && currentWords.Contains(word.ToString()))) special = true;
+            if (!convertedWord && trailing.Length == 0 && word.Length != 0 && (!key.Shift || questionKey) &&
+                Correct(focus, layout, true, false, ((questionKey || (letter == '/' && alternate == '.')) ? alternate : letter).ToString()))
                 return true;
 
+            // Keep uppercase acronyms and user exceptions intact.
+            if (firstWord && language == English && !special && !convertedWord &&
+                trailing.Length == 0 && letter == ' ' && (word.Length == 1 || (Russian && word.Length == 2)) &&
+                pronouns.ContainsKey(word.ToString()) && !Data.Blocks(word.ToString(), false)) {
+                pendingPronoun = word.ToString();
+                pronounTime = input.Time;
+            } else pendingPronoun = "";
+            if (word.Length != 0 && trailing.Length == 0) {
+                if (switchContext > 0) switchContext--;
+                knownRun = currentWords.Contains(word.ToString()) ? Math.Min(2, knownRun + 1) : 0;
+                firstWord = false;
+            }
+            if (letter == 63 || letter == 33) {
+                afterQuestion = true;
+                knownRun = 0;
+                firstWord = true;
+            } else if (word.Length != 0 && trailing.Length == 0) afterQuestion = false;
+            if (letter == 32) special = false;
+            else if (letter == 47 || letter == 46) special = true;
             if (word.Length != 0 && trailing.Length < 8)
                 trailing += letter;
             else
@@ -245,11 +304,18 @@ internal sealed class Keyboard : IDisposable
         }
 
         undo = null;
-        if (trailing.Length != 0)
+
+        if (trailing.Length != 0) {
+            string prefix = pendingPronoun;
+            bool keep = special && !trailing.Contains(" ");
             Reset(true);
+            special = keep;
+            pendingPronoun = prefix;
+        }
 
         if (input.VirtualKey == Backspace && word.Length != 0)
         {
+            pendingPronoun = "";
             word.Length--;
             keys.RemoveAt(keys.Count - 1);
             return false;
@@ -257,6 +323,10 @@ internal sealed class Keyboard : IDisposable
 
         if ((!Char.IsLetter(letter) && !Char.IsLetter(alternate) && letter != '\'') || word.Length >= 64)
         {
+            knownRun = 0;
+            firstWord = true;
+            afterQuestion = false;
+            switchContext = 0;
             Reset(input.VirtualKey == 0x0d || input.VirtualKey == 0x09);
             return false;
         }
@@ -266,7 +336,19 @@ internal sealed class Keyboard : IDisposable
 
         word.Append(letter);
         keys.Add(key);
-        return !convertedWord && !key.Shift && Correct(focus, layout, true, true, "");
+        if (afterQuestion && switchContext > 0 && language == Partner && word.Length == 3 &&
+            Char.IsUpper(word[0]) && Char.IsUpper(word[1]) && Char.IsLower(word[2]) &&
+            currentWords.IsFrequent(word.ToString()) && !convertedWord && !key.Shift)
+            return Correct(focus, layout, true, true, "", true);
+        return !firstWord && !convertedWord && !key.Shift && Correct(focus, layout, true, true, "");
+    }
+
+    private bool ContinuesWord(IntPtr layout, char next, WordModel target)
+    {
+        if (convertedWord || trailing.Length != 0 || keys.Count == 0) return false;
+        var mapped = new StringBuilder();
+        foreach (var key in keys) mapped.Append(Translate(key, layout));
+        return target.CanStartWord(mapped.Append(next).ToString());
     }
 
     private void ManualTrackedCorrection()
@@ -278,10 +360,14 @@ internal sealed class Keyboard : IDisposable
         if (focus == lastFocus && undo != null && (layout == undo.Target || layout == undo.Source))
         {
             var previous = undo;
-            if (Replace(focus, layout, word.Length + trailing.Length, previous.SourceText + trailing, previous.Source))
+            if (Replace(focus, layout, previous.After.Length + word.Length + trailing.Length, previous.Before + previous.SourceText + trailing, previous.Source))
             {
                 word.Clear();
                 word.Append(previous.SourceText);
+                switchContext = 0;
+                if (previous.Automatic) Data.Cancel(previous.Before.Length == 0 ? previous.SourceText : previous.Before.TrimEnd());
+                else { Data.Manual++; Data.Dirty = true; }
+                convertedWord = true;
                 undo = previous.Reverse();
                 lastLayout = previous.Source;
             }
@@ -346,6 +432,7 @@ internal sealed class Keyboard : IDisposable
                     return;
                 if (!Replace(focus, layout, 0, converted, target))
                     atCaret.RestoreCaret();
+                else dispatcher.BeginInvoke((Action)delegate { Data.Manual++; Data.Dirty = true; });
             }
             catch (Exception error)
             {
@@ -415,16 +502,17 @@ internal sealed class Keyboard : IDisposable
         return target == IntPtr.Zero ? null : output.ToString();
     }
 
-    private bool Correct(IntPtr focus, IntPtr layout, bool automatic, bool pendingLetter, string pendingSuffix)
+    private bool Correct(IntPtr focus, IntPtr layout, bool automatic, bool pendingLetter, string pendingSuffix, bool fixCase = false)
     {
         int language = Language(layout);
         if (language != English && language != Partner)
             return false;
-        if (automatic && word.Length < (pendingLetter ? 5 : 1))
+        if (automatic && special) return false;
+        if (automatic && !fixCase && word.Length < (pendingLetter ? 5 : 1))
             return false;
 
         bool fromEnglish = language == English;
-        var target = FindLayout(fromEnglish ? Partner : English);
+        var target = fixCase ? layout : FindLayout(fromEnglish ? Partner : English);
         if (target == IntPtr.Zero)
             return false;
 
@@ -443,22 +531,55 @@ internal sealed class Keyboard : IDisposable
         {
             var sourceWords = fromEnglish ? englishWords : PartnerWords;
             var targetWords = fromEnglish ? PartnerWords : englishWords;
-            if (!sourceWords.Favors(original, corrected, targetWords, pendingLetter))
+            if (ExcludedApp(focus)) return false;
+            if (Data.Blocks(original, pendingLetter)) {
+                if (!pendingLetter) { Data.Protected++; Data.Dirty = true; }
                 return false;
+            }
+            bool doubled = original.Length >= 3 && Char.IsUpper(original[0]) &&
+                Char.IsUpper(original[1]) && original.Skip(2).All(Char.IsLower);
+            bool shortStart = !pendingLetter && (firstWord || afterQuestion) && fromEnglish &&
+                original.Length == 3 && Char.IsLower(original[2]) &&
+                (Char.IsUpper(original[0]) || original.All(Char.IsLower)) &&
+                original.All(Char.IsLetter) && !sourceWords.CanStartWord(original) &&
+                targetWords.IsFrequent(corrected);
+            if (fixCase || (shortStart && doubled))
+                corrected = corrected[0] + corrected.Substring(1).ToLowerInvariant();
+            if (!fixCase && !shortStart) {
+                if (original.Length > 1 && original.All(Char.IsUpper)) return false;
+                if (original.Skip(1).Any(Char.IsUpper) && original.Any(Char.IsLower)) return false;
+                if (knownRun >= 2 && (original.Length < 4 || !targetWords.Contains(corrected))) return false;
+                if (!pendingLetter && !targetWords.Contains(corrected) && sourceWords.NearCommonWord(original)) return false;
+                bool questionEvidence = fromEnglish && pendingSuffix == "?" && original.Length >= 8;
+                if (!sourceWords.Favors(original, corrected, targetWords, pendingLetter, firstWord && !questionEvidence))
+                    return false;
+            }
         }
 
         int erase = original.Length + trailing.Length - (pendingLetter ? 1 : 0);
         string suffix = trailing + pendingSuffix;
-        if (!Replace(focus, layout, erase, corrected + suffix, target))
+        bool includePronoun = automatic && fromEnglish && !fixCase && pendingPronoun.Length != 0 &&
+            original.Length >= 3 && PartnerWords.Contains(corrected);
+        string before = includePronoun ? pendingPronoun + " " : "";
+        string after = includePronoun ? pronouns[pendingPronoun] + " " : "";
+        if (!Replace(focus, layout, erase + before.Length, after + corrected + suffix, target))
             return false;
 
+        pendingPronoun = "";
+        if (automatic) Data.Auto++; else Data.Manual++;
+        Data.Dirty = true;
+        knownRun = 0;
         // Keep the whole word and its physical keys if typing continues after an early conversion.
         undo = new Replacement {
-            Source = layout, Target = target, SourceText = original, TargetText = corrected
+            Before = before, After = after,
+            Automatic = automatic, Source = layout, Target = target, SourceText = original, TargetText = corrected
         };
         word.Clear();
         word.Append(corrected);
         trailing = suffix;
+        switchContext = automatic && !fixCase ? 3 : 0;
+        afterQuestion = pendingSuffix == "?" || pendingSuffix == "!";
+        if (pendingSuffix.Length != 0) firstWord = afterQuestion;
         convertedWord = true;
         lastLayout = target;
         return true;
@@ -479,7 +600,7 @@ internal sealed class Keyboard : IDisposable
         uint sent = SendInput((uint)input.Count, input.ToArray(), Marshal.SizeOf(typeof(Input)));
         if (sent == input.Count)
             PostMessage(focus, 0x0050, IntPtr.Zero, target);
-        return sent != 0;
+        return sent == input.Count;
     }
 
     private static bool IsPassword(IntPtr focus)
@@ -517,8 +638,10 @@ internal sealed class Keyboard : IDisposable
 
     private void Reset(bool atBoundary)
     {
+        pendingPronoun = "";
         word.Clear();
         keys.Clear();
+        special = false;
         cleanBoundary = atBoundary;
         trailing = "";
         convertedWord = false;
@@ -536,6 +659,7 @@ internal sealed class Keyboard : IDisposable
     public void Dispose()
     {
         StopHooks();
+        Data.Save();
         ClearContext();
     }
 
@@ -544,6 +668,10 @@ internal sealed class Keyboard : IDisposable
         Interlocked.Increment(ref inputRevision);
         Reset(true);
         undo = null;
+        firstWord = true;
+        knownRun = 0;
+        afterQuestion = false;
+        switchContext = 0;
         lastFocus = IntPtr.Zero;
         lastLayout = IntPtr.Zero;
         shiftKey = 0;
@@ -552,12 +680,15 @@ internal sealed class Keyboard : IDisposable
 
     private sealed class Replacement
     {
+        public string Before = "", After = "";
+        public bool Automatic;
         public IntPtr Source, Target;
         public string SourceText, TargetText;
 
         public Replacement Reverse()
         {
             return new Replacement {
+                Before = After, After = Before,
                 Source = Target, Target = Source, SourceText = TargetText, TargetText = SourceText
             };
         }
@@ -618,3 +749,114 @@ internal sealed class Keyboard : IDisposable
 
 
 
+
+internal sealed class Personal
+{
+    public long Auto, Manual, Undone, Protected;
+    public readonly Dictionary<string,int> Words = new Dictionary<string,int>(StringComparer.Ordinal);
+    public readonly HashSet<string> Apps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    public string Error = "";
+    public bool Dirty;
+    string folder;
+    readonly Dictionary<string,string> snapshot = new Dictionary<string,string>();
+    string Read(string name)
+    {
+        string text = File.ReadAllText(Path.Combine(folder, name));
+        snapshot[name] = text;
+        return text;
+    }
+    static IEnumerable<string> Lines(string text)
+    {
+        return text.Split(new [] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+    }
+    public void Load(string directory)
+    {
+        try {
+            folder = directory;
+            if (!Directory.Exists(directory) || !Directory.EnumerateFileSystemEntries(directory).Any()) {
+                Dirty = true;
+                Save();
+                return;
+            }
+            var stats = new System.Web.Script.Serialization.JavaScriptSerializer()
+                .Deserialize<Dictionary<string,long>>(Read("statistics.json"));
+            Auto = stats["automatic"]; Manual = stats["manual"];
+            Undone = stats["undone"]; Protected = stats["protected"];
+            foreach (string row in Lines(Read("learning.txt"))) {
+                if (!row.StartsWith("1 ") && !row.StartsWith("2 ")) throw new FormatException();
+                Words.Add(row.Substring(2), row[0] - '0');
+            }
+            foreach (string word in Lines(Read("dictionary.txt"))) Words[word] = 3;
+            foreach (string app in Lines(Read("applications.txt"))) Apps.Add(app);
+        } catch (Exception) {
+            folder = null;
+            Error = "Не удалось прочитать Data. Запись приостановлена.";
+        }
+    }
+    string saving;
+    DateTime retry;
+    void Write(string name, string text)
+    {
+        saving = name;
+        string old;
+        if (snapshot.TryGetValue(name, out old) && old == text) return;
+        string path = Path.Combine(folder, name);
+        if (old != null) {
+            var disk = File.ReadAllText(path);
+            if (disk == text) { snapshot[name] = text; return; }
+            if (disk != old) {
+                if (name != "statistics.json") throw new InvalidDataException();
+                var json = new System.Web.Script.Serialization.JavaScriptSerializer();
+                var before = json.Deserialize<Dictionary<string,long>>(old);
+                var now = json.Deserialize<Dictionary<string,long>>(disk);
+                var merged = json.Deserialize<Dictionary<string,long>>(text);
+                foreach (var key in merged.Keys.ToArray())
+                    merged[key] = checked(now[key] + merged[key] - before[key]);
+                text = json.Serialize(merged);
+                File.WriteAllText(path + ".tmp", text);
+                File.Replace(path + ".tmp", path, null);
+                Auto = merged["automatic"]; Manual = merged["manual"];
+                Undone = merged["undone"]; Protected = merged["protected"];
+                snapshot[name] = text;
+                return;
+            }
+        }
+        File.WriteAllText(path + ".tmp", text);
+        if (old != null) File.Replace(path + ".tmp", path, null);
+        else File.Move(path + ".tmp", path);
+        snapshot[name] = text;
+    }
+    public void Save(bool timer = false)
+    {
+        if (!Dirty || folder == null || (timer && DateTime.UtcNow < retry)) return;
+        saving = "Data";
+        try {
+            Directory.CreateDirectory(folder);
+            Write("dictionary.txt", String.Join(Environment.NewLine, Words.Where(x => x.Value == 3).Select(x => x.Key)));
+            Write("learning.txt", String.Join(Environment.NewLine, Words.Where(x => x.Value < 3).Select(x => x.Value + " " + x.Key)));
+            Write("applications.txt", String.Join(Environment.NewLine, Apps));
+            Write("statistics.json", new System.Web.Script.Serialization.JavaScriptSerializer()
+                .Serialize(new { automatic = Auto, manual = Manual, undone = Undone, @protected = Protected }));
+            Dirty = false; Error = "";
+        } catch (Exception ex) {
+            retry = DateTime.UtcNow.AddSeconds(3);
+            Error = ex is InvalidDataException ? saving + " изменён извне. Запись приостановлена." :
+                "Не удалось сохранить " + saving + " (" + ex.HResult.ToString("X8") + "). Повтор через 3 с.";
+        }
+    }
+
+    public void Cancel(string original)
+    {
+        Undone++; Dirty = true;
+        if (!original.Any(Char.IsLetter) || original.Length > 64) return;
+        int count;
+        Words.TryGetValue(original, out count);
+        if (count < 2) Words[original] = count + 1;
+    }
+    public bool Blocks(string word, bool typing)
+    {
+        int count;
+        if (Words.TryGetValue(word, out count) && count >= 2) return true;
+        return typing && Words.Any(x => x.Value >= 2 && x.Key.StartsWith(word, StringComparison.Ordinal));
+    }
+}
