@@ -7,7 +7,7 @@ Copy-Item -LiteralPath (Join-Path $root 'words') -Destination $testFolder -Recur
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $wpf = Join-Path (Split-Path $compiler) 'WPF'
 $testExe = Join-Path $testFolder 'Integration.exe'
-& $compiler /nologo /platform:x64 /target:winexe /main:Integration /codepage:65001 /reference:System.Web.Extensions.dll /reference:System.Windows.Forms.dll "/reference:$wpf\UIAutomationClient.dll" "/reference:$wpf\UIAutomationTypes.dll" "/reference:$wpf\WindowsBase.dll" "/out:$testExe" "$PSScriptRoot\Integration.cs" "$root\Keyboard.cs" "$root\Activity.cs" "$root\WordModel.cs" "$root\CaretWord.cs"
+& $compiler /nologo /platform:x64 /target:winexe /main:Integration /codepage:65001 /reference:System.Web.Extensions.dll /reference:System.Windows.Forms.dll "/reference:$wpf\UIAutomationClient.dll" "/reference:$wpf\UIAutomationTypes.dll" "/reference:$wpf\WindowsBase.dll" "/out:$testExe" "$PSScriptRoot\Integration.cs" "$root\Keyboard.cs" "$root\Activity.cs" "$root\Sync.cs" "$root\WordModel.cs" "$root\CaretWord.cs"
 if ($LASTEXITCODE -ne 0) { throw 'Test compilation failed' }
 if ($Run) {
     $reportPath = Join-Path $testFolder 'result.txt'

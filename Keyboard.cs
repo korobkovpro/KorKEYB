@@ -410,7 +410,7 @@ internal sealed partial class Keyboard : IDisposable
                 var reversed = previous.Reverse();
                 if (previous.Automatic) Data.Cancel(previous.Before.Length == 0 ? previous.SourceText : previous.Before.TrimEnd(), previous.Entry);
                 else {
-                    if (previous.Entry != null) previous.Entry.Undone = true;
+                    if (previous.Entry != null) { previous.Entry.Undone = true; Data.Changed(); }
                     reversed.Entry = Track(focus, false, previous.TargetText, previous.SourceText);
                 }
                 convertedWord = true;
@@ -810,16 +810,6 @@ internal sealed partial class Keyboard : IDisposable
     [DllImport("user32.dll")] private static extern uint SendInput(uint count, Input[] inputs, int size);
 }
 
-
-
-
-
-
-
-
-
-
-
 internal sealed partial class Personal
 {
     public long Auto, Manual, Undone, Protected;
@@ -827,96 +817,6 @@ internal sealed partial class Personal
     public readonly HashSet<string> Apps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     public string Error = "";
     public bool Dirty;
-    string folder;
-    readonly Dictionary<string,string> snapshot = new Dictionary<string,string>();
-    string Read(string name)
-    {
-        string text = File.ReadAllText(Path.Combine(folder, name));
-        snapshot[name] = text;
-        return text;
-    }
-    static IEnumerable<string> Lines(string text)
-    {
-        return text.Split(new [] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-    }
-    public void Load(string directory)
-    {
-        try {
-            folder = directory;
-            if (!Directory.Exists(directory) || !Directory.EnumerateFileSystemEntries(directory).Any()) {
-                Dirty = true;
-                Save();
-                return;
-            }
-            var stats = new System.Web.Script.Serialization.JavaScriptSerializer()
-                .Deserialize<Dictionary<string,long>>(Read("statistics.json"));
-            Auto = stats["automatic"]; Manual = stats["manual"];
-            Undone = stats["undone"]; Protected = stats["protected"];
-            foreach (string row in Lines(Read("learning.txt"))) {
-                if (!row.StartsWith("1 ") && !row.StartsWith("2 ")) throw new FormatException();
-                Words.Add(row.Substring(2), row[0] - '0');
-            }
-            foreach (string word in Lines(Read("dictionary.txt"))) Words[word] = 3;
-            foreach (string app in Lines(Read("applications.txt"))) Apps.Add(app);
-            LoadDetails();
-        } catch (Exception) {
-            folder = null;
-            Error = "Не удалось прочитать Data. Запись приостановлена.";
-        }
-    }
-    string saving;
-    DateTime retry;
-    void Write(string name, string text)
-    {
-        saving = name;
-        string old;
-        if (snapshot.TryGetValue(name, out old) && old == text) return;
-        string path = Path.Combine(folder, name);
-        if (old != null) {
-            var disk = File.ReadAllText(path);
-            if (disk == text) { snapshot[name] = text; return; }
-            if (disk != old) {
-                if (name != "statistics.json") throw new InvalidDataException();
-                var json = new System.Web.Script.Serialization.JavaScriptSerializer();
-                var before = json.Deserialize<Dictionary<string,long>>(old);
-                var now = json.Deserialize<Dictionary<string,long>>(disk);
-                var merged = json.Deserialize<Dictionary<string,long>>(text);
-                foreach (var key in merged.Keys.ToArray())
-                    merged[key] = checked(now[key] + merged[key] - before[key]);
-                text = json.Serialize(merged);
-                File.WriteAllText(path + ".tmp", text);
-                File.Replace(path + ".tmp", path, null);
-                Auto = merged["automatic"]; Manual = merged["manual"];
-                Undone = merged["undone"]; Protected = merged["protected"];
-                snapshot[name] = text;
-                return;
-            }
-        }
-        File.WriteAllText(path + ".tmp", text);
-        if (old != null) File.Replace(path + ".tmp", path, null);
-        else File.Move(path + ".tmp", path);
-        snapshot[name] = text;
-    }
-    public void Save(bool timer = false)
-    {
-        if (!Dirty || folder == null || (timer && DateTime.UtcNow < retry)) return;
-        saving = "Data";
-        try {
-            Directory.CreateDirectory(folder);
-            Write("dictionary.txt", String.Join(Environment.NewLine, Words.Where(x => x.Value == 3).Select(x => x.Key)));
-            Write("learning.txt", String.Join(Environment.NewLine, Words.Where(x => x.Value < 3).Select(x => x.Value + " " + x.Key)));
-            Write("applications.txt", String.Join(Environment.NewLine, Apps));
-            Write("statistics.json", new System.Web.Script.Serialization.JavaScriptSerializer()
-                .Serialize(new { automatic = Auto, manual = Manual, undone = Undone, @protected = Protected }));
-            SaveDetails();
-            Dirty = false; Error = "";
-        } catch (Exception ex) {
-            retry = DateTime.UtcNow.AddSeconds(3);
-            Error = ex is InvalidDataException ? saving + " изменён извне. Запись приостановлена." :
-                "Не удалось сохранить " + saving + " (" + ex.HResult.ToString("X8") + "). Повтор через 3 с.";
-        }
-    }
-
     public bool Blocks(string word, bool typing)
     {
         int count;

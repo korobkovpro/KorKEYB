@@ -180,18 +180,18 @@ internal static class Integration
     private static void CheckLearning(string path)
     {
         var model = new Personal();
-        model.Load(path);
+        model.Load(path,"test");
         model.Auto = 2;
         model.Cancel("Gbitn");
         if (model.Blocks("Gbitn", false)) throw new Exception("Learned too early");
         model.Cancel("Gbitn");
-        model.Words["KorKEYB"] = 3;
-        model.Apps.Add("Example.exe");
+        model.Exclude("KorKEYB");
+        model.AddApp("Example.exe");
         model.Save();
         Directory.Move(path, path + "-moved");
         path += "-moved";
         var saved = new Personal();
-        saved.Load(path);
+        saved.Load(path,"test");
         if (saved.Auto != 2 || saved.Undone != 2 || !saved.Blocks("Gbitn", false) ||
             saved.Blocks("gbitn", false) || !saved.Blocks("KorKE", true) ||
             saved.Blocks("korkeyb", false) || !saved.Apps.Contains("example.exe"))

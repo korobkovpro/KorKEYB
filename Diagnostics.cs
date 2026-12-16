@@ -326,7 +326,7 @@ internal sealed class Diagnostics : Form
                     warning.Text="Такая запись уже есть. Выберите её в словаре.";return;
                 }
                 if(old!=null && (old!=key || app!=isApp))data.RemoveEntry(old,app);
-                if(isApp){data.Apps.Add(key);data.Changed();data.Save();}
+                if(isApp){data.AddApp(key);}
                 else if(value.Length==0)data.Exclude(key);
                 else data.Confirm(key,value,true);
                 form.Close(); Done(value.Length==0 ? "Исключение сохранено." : "Правило сохранено и подтверждено.",key);

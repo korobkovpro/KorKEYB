@@ -12,6 +12,7 @@ internal sealed class Totals
 internal sealed class Correction
 {
     public string Time, Original, Result;
+    public long Stamp;
     public bool Automatic, Undone;
     [ScriptIgnore]
     public string Day { get { return Time.Substring(0, 10); } }
@@ -24,15 +25,15 @@ internal sealed partial class Personal
     public Dictionary<string, Totals> Days = new Dictionary<string, Totals>();
     public Dictionary<string, int> Cancellations = new Dictionary<string, int>(StringComparer.Ordinal);
     public int Revision, HistoryGeneration;
-    private static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
+    private readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 64000000 };
 
     void LoadDetails()
     {
-        if (File.Exists(Path.Combine(folder, "daily.json")))
+        if (seed.ContainsKey("daily.json"))
             Days = Json.Deserialize<Dictionary<string, Totals>>(Read("daily.json"));
-        if (File.Exists(Path.Combine(folder, "history.json")))
+        if (seed.ContainsKey("history.json"))
             History = Json.Deserialize<List<Correction>>(Read("history.json"));
-        if (File.Exists(Path.Combine(folder, "undo-counts.json")))
+        if (seed.ContainsKey("undo-counts.json"))
             Cancellations = Json.Deserialize<Dictionary<string, int>>(Read("undo-counts.json"));
         if (Days == null || History == null || Cancellations == null ||
             Days.Values.Any(x => x == null) ||
@@ -49,14 +50,6 @@ internal sealed partial class Personal
         DateTime parsed;
         return DateTime.TryParseExact(value,"yyyy-MM-dd HH:mm:ss",System.Globalization.CultureInfo.InvariantCulture,
             System.Globalization.DateTimeStyles.None,out parsed);
-    }
-
-    void SaveDetails()
-    {
-        Write("rules.json",Json.Serialize(Rules));
-        Write("daily.json", Json.Serialize(Days));
-        Write("undo-counts.json", Json.Serialize(Cancellations));
-        Write("history.json", Json.Serialize(History));
     }
 
     public static string DayKey(DateTime date) { return date.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture); }
@@ -96,14 +89,18 @@ internal sealed partial class Personal
     public void Remember(Correction entry, string original, string result)
     {
         if (!SafeWord(original) || !SafeWord(result) || original == result) return;
+        entry.Stamp = Tick();
         entry.Original = original; entry.Result = result;
+        Log("observe", original, result, entry.Automatic, entry.Undone);
+        local.History.Insert(0, entry);
+        if (local.History.Count > HistoryLimit) local.History.RemoveAt(HistoryLimit);
         Observe(entry);
         History.Insert(0, entry);
         if (History.Count > HistoryLimit) History.RemoveRange(HistoryLimit, History.Count - HistoryLimit);
         Changed();
     }
-    public void ClearHistory() { HistoryGeneration++; History.Clear(); Changed(); Save(); }
-    public void Hit(string key) { GetRule(key).Hits++; Protected++; Day(DayKey(DateTime.Now)).Protected++; Changed(); }
+    public void ClearHistory() { HistoryGeneration++; local.Clear = Tick(); local.History.Clear(); History.Clear(); Changed(); Save(); }
+    public void Hit(string key) { Log("hit",key); GetRule(key).Hits++; Protected++; Day(DayKey(DateTime.Now)).Protected++; Changed(); }
     public void Changed() { Dirty = true; Revision++; }
     public void Cancel(string original, Correction entry = null)
     {
@@ -114,17 +111,23 @@ internal sealed partial class Personal
         Undone++; Day(entry == null ? DayKey(DateTime.Now) : entry.Day).Undone++;
         Changed();
         if (!SafeWord(original)) return;
+        LearnCancel(original);
+    }
+    private void LearnCancel(string original)
+    {
         int count;
+        Log("cancel",original);
         Cancellations.TryGetValue(original, out count);
         Cancellations[original] = ++count;
         int kind;
         Words.TryGetValue(original, out kind);
         if (kind < 3) Words[original] = Math.Min(count, 2);
-        if (count>=2 && Rules.ContainsKey(original)) { Rules[original].Confirmed=false; IndexRules(); }
+        if (count>=2 && Rules.ContainsKey(original)) { Rules[original].Confirmed=false; if(!applying) IndexRules(); }
     }
     public void Exclude(string word)
     {
-        if(Rules.ContainsKey(word)) { Rules[word].Confirmed=false; IndexRules(); }
+        Log("exclude",word);
+        if(Rules.ContainsKey(word)) { Rules[word].Confirmed=false; if(!applying) IndexRules(); }
         Words[word] = 3;
         Changed(); Save();
     }
@@ -134,8 +137,9 @@ internal sealed partial class Personal
     }
     public void RemoveEntry(string word, bool application)
     {
+        Log(application ? "unapp" : "forget",word);
         if(application) Apps.Remove(word);
-        else { Words.Remove(word); Cancellations.Remove(word); Rules.Remove(word); IndexRules(); }
+        else { Words.Remove(word); Cancellations.Remove(word); Rules.Remove(word); if(!applying) IndexRules(); }
     }
 }
 internal sealed class Rule
@@ -164,7 +168,7 @@ internal sealed partial class Personal
     }
     void LoadRules()
     {
-        if(File.Exists(Path.Combine(folder,"rules.json"))) {
+        if(seed.ContainsKey("rules.json")) {
             var entries=Json.Deserialize<Dictionary<string,Rule>>(Read("rules.json"));
             foreach(var item in entries) {
                 var r=item.Value;
@@ -177,7 +181,7 @@ internal sealed partial class Personal
             foreach(var item in History.AsEnumerable().Reverse()) Observe(item);
             Dirty=true;
         }
-        IndexRules();
+        if(!applying) IndexRules();
     }
     public Rule GetRule(string key)
     {
@@ -199,11 +203,12 @@ internal sealed partial class Personal
     public void Confirm(string key,string result,bool edited)
     {
         if(!SafeWord(key) || !SafeWord(result) || key==result) throw new ArgumentException("Invalid rule");
+        Log("confirm",key,result,edited);
         var r=GetRule(key);
         if(r.Result!=result) { r.Auto=0; r.Manual=0; }
         r.Result=result; r.Confirmed=true; r.User|=edited;
         Words.Remove(key); Cancellations.Remove(key);
-        IndexRules(); Changed(); Save();
+        if(!applying) IndexRules(); Changed(); Save();
     }
     public bool Matches(string key,int filter)
     {

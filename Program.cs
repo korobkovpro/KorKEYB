@@ -38,7 +38,7 @@ internal static class Program
 internal sealed class SettingsWindow : Form
 {
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-    private readonly string settingsPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "settings.ini");
+    private readonly string settingsPath = Personal.MachinePath("settings.ini");
     private readonly string startupCommand = "\"" + Application.ExecutablePath + "\" --background";
     private readonly Keyboard keyboard = new Keyboard();
     private readonly NotifyIcon tray;
@@ -119,10 +119,11 @@ internal sealed class SettingsWindow : Form
         layoutTimer = new System.Windows.Forms.Timer { Interval = 120 };
         layoutTimer.Tick += (sender, args) => UpdateLayoutIcon();
         UpdateLayoutIcon();
+        string lastError = keyboard.Data.Error;
         layoutTimer.Tick += delegate {
-            string old = keyboard.Data.Error;
+            keyboard.Data.Poll(this);
             keyboard.Data.Save(true);
-            if (old != keyboard.Data.Error) ApplySettings();
+            if (lastError != keyboard.Data.Error) { lastError=keyboard.Data.Error; ApplySettings(); }
         };
         bool startupCheck = true;
         layoutTimer.Tick += delegate {
@@ -130,7 +131,8 @@ internal sealed class SettingsWindow : Form
         };
         layoutTimer.Start();
 
-        string[] saved = File.Exists(settingsPath) ? File.ReadAllLines(settingsPath) : new string[0];
+        var initialSettings = File.Exists(settingsPath) ? settingsPath : Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "settings.ini");
+        string[] saved = File.Exists(initialSettings) ? File.ReadAllLines(initialSettings) : new string[0];
         russian.Checked = saved.Contains("pair=RU");
         ukrainian.Checked = !russian.Checked;
         using (var key = Registry.CurrentUser.OpenSubKey(RunKey))
@@ -329,6 +331,7 @@ internal sealed class SettingsWindow : Form
 
         try
         {
+            Directory.CreateDirectory(Path.GetDirectoryName(settingsPath));
             var temporary = settingsPath + ".tmp";
             File.WriteAllLines(temporary, new[] {
                 russian.Checked ? "pair=RU" : "pair=UA",

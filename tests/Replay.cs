@@ -55,8 +55,68 @@ internal sealed partial class Keyboard
         if (output != expected) throw new Exception(input + " => " + output + " expected " + expected);
         passed++;
     }
-    static void Main()
+    static int Main()
     {
+        try { RunTests(); return 0; }
+        catch(Exception e) { Console.Error.WriteLine(e); return 1; }
+    }
+    static void Replicate(string from,string to)
+    {
+        string sync=Path.Combine(from,"Sync");
+        foreach(string path in Directory.GetFiles(sync,"*.json",SearchOption.AllDirectories)) {
+            string dest=Path.Combine(to,"Sync",path.Substring(sync.Length+1));
+            if(!File.Exists(dest) || File.GetLastWriteTimeUtc(path)>File.GetLastWriteTimeUtc(dest)) {
+                Directory.CreateDirectory(Path.GetDirectoryName(dest));
+                File.Copy(path,dest,true);
+            }
+        }
+    }
+    static void TestSync()
+    {
+        string root=Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString());
+        string left=Path.Combine(root,"PC","Data"),right=Path.Combine(root,"Notebook","Data");
+        var a=new Personal(); var b=new Personal();
+        a.Load(left,"A"); b.Load(right,"B");
+        var now=DateTime.Now;
+        a.Confirm("demo","пример",true);
+        a.Exclude("Keep"); a.AddApp("Example.exe");
+        a.Remember(a.Record(true,now),"Vyt","Мне"); a.Save();
+        b.Exclude("Laptop"); b.Remember(b.Record(false,now),"Vyt","Мне"); b.Save();
+        Replicate(left,right); Replicate(right,left);
+        a.Refresh(); b.Refresh();
+        foreach(var m in new[]{a,b}) {
+            if(m.Error!="" || m.Auto!=1 || m.Manual!=1 || m.History.Count!=2 ||
+               !m.Blocks("Keep",false) || !m.Blocks("Laptop",false) || !m.Apps.Contains("Example.exe") ||
+               m.ReplacementFor("demo")!="пример" || m.Rules["Vyt"].Manual!=1 || m.Rules["Vyt"].Auto!=1)
+                throw new Exception("Offline changes not merged "+m.Error);
+        }
+        a.Forget("Keep",false); b.Forget("Example.exe",true);
+        a.Confirm("demo","first",true); b.Confirm("demo","second",true);
+        a.Cancel("xyz");a.Save();b.Cancel("xyz");b.Save();
+        var unsaved=a.Record(false,now);
+        Replicate(left,right); Replicate(right,left); a.Refresh(); a.Save();
+        Replicate(left,right); b.Refresh();
+        if(a.ReplacementFor("demo")!=b.ReplacementFor("demo") || b.Blocks("Keep",false) ||
+           a.Apps.Contains("Example.exe") || !b.Blocks("xyz",false) || b.Manual!=2 || a.Manual!=2 ||
+           a.Undone!=2 || b.Period(1,now).Undone!=2)throw new Exception("Concurrent edits");
+        var file=Directory.GetFiles(Path.Combine(right,"Sync","A"),"*.json")[0];
+        File.Copy(file,file+"-duplicate.json");
+        b.ClearHistory(); Replicate(right,left); a.Refresh(); a.Refresh();
+        var c=new Personal(); c.Load(right,"C");
+        if(c.Auto!=1 || c.Manual!=2 || c.History.Count!=0 || a.History.Count!=0 || c.Blocks("Keep",false))
+            throw new Exception("Duplicate or stale data after restart");
+        string partial=Path.Combine(right,"Sync","pending.json");
+        File.WriteAllText(partial,"{");
+        c.Refresh(); c.Exclude("Safe");
+        if(c.Error=="" || c.Manual!=2 || !c.Blocks("Safe",false)) throw new Exception("Partial file");
+        File.Copy(file,partial,true); c.Refresh();
+        if(c.Error!="" || c.Manual!=2)throw new Exception("Recovery");
+        Console.WriteLine("PASS two replicas: offline edits, deletion, learning, counters, partial files, recovery");
+    }
+
+    static void RunTests()
+    {
+        TestSync();
         Test("1.0.0 - 'nj ", "1.0.0 - это ");
         Test("'nj ", "это ");
         Test("'nj", "'nj");
@@ -110,14 +170,15 @@ internal sealed partial class Keyboard
         Test("abcde ", "abcde ", key:"abc", replacement:"слово");
         var dir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Data");
         var data = new Personal();
-        data.Load(dir);
+        data.Load(dir,"test");
+        if(data.Error!="")throw new Exception(data.Error);
         data.Auto++; data.Cancel("ghbdtn");
         if (!data.Blocks("ghbdt", true) || data.Blocks("ghbdtn", false)) throw new Exception("First undo");
         data.Auto++; data.Cancel("ghbdtn"); data.Save();
         var saved = new Personal();
-        saved.Load(dir);
+        saved.Load(dir,"test");
         if (!saved.Blocks("ghbdtn", false) || saved.Blocks("Ghbdtn", false) || saved.Undone != 2)
-            throw new Exception("Learning persistence");
+            throw new Exception("Learning persistence " + data.Error + " / " + saved.Error + " / " + saved.Undone);
         var now = new DateTime(2026,12,13,12,0,0);
         var sample = new Personal();
         sample.Auto = 5; sample.Manual = 10;
@@ -136,11 +197,11 @@ internal sealed partial class Keyboard
         var edit = saved.Record(false, now);
         saved.Remember(edit, "Vyt", "Мне");
         saved.Exclude(edit.Original);
-        var copy = new Personal(); copy.Load(dir);
+        var copy = new Personal(); copy.Load(dir,"test");
         if (copy.History.Count != 1 || !copy.Blocks("Vyt",false) || copy.Cancellations["ghbdtn"] != 2)
             throw new Exception("History persistence");
         copy.ClearHistory();
-        var cleared = new Personal(); cleared.Load(dir);
+        var cleared = new Personal(); cleared.Load(dir,"test");
         if (cleared.History.Count != 0 || cleared.Manual != 1 || !cleared.Blocks("Vyt",false))
             throw new Exception("History cleanup");
         var savedRule=cleared.Rules["Vyt"];
@@ -152,12 +213,12 @@ internal sealed partial class Keyboard
         if(!cleared.Matches("Vyt",1) || savedRule.Auto!=1) throw new Exception("Apply count");
         cleared.Save();
         Directory.Move(dir,dir+"-moved");
-        var laptop=new Personal(); laptop.Load(dir+"-moved");
+        var laptop=new Personal(); laptop.Load(dir+"-moved","laptop");
         if(laptop.ReplacementFor("Vyt")!="Мой" || laptop.ReplacementFor("vyt")!=null)throw new Exception("Portable rule");
         laptop.Exclude("Vyt");
         if(laptop.ReplacementFor("Vyt")!=null)throw new Exception("Exclusion");
         laptop.Forget("Vyt",false);
-        var check=new Personal();check.Load(dir+"-moved");
+        var check=new Personal();check.Load(dir+"-moved","laptop");
         if(check.Words.ContainsKey("Vyt") || check.Rules.ContainsKey("Vyt"))throw new Exception("Deletion");
         Console.WriteLine("PASS " + passed + " layout cases and learning");
     }
