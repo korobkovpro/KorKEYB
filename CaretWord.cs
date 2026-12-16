@@ -97,8 +97,11 @@ internal sealed class CaretWord
         return new CaretWord(element, pattern, caret, word, text);
     }
 
-    public bool Select()
+    public enum Erase { Selection, Backward, Forward }
+
+    public bool Prepare(out Erase erase)
     {
+        erase=Erase.Selection;
         if (nativeEdit != IntPtr.Zero)
         {
             var current = ReadNative(nativeEdit);
@@ -106,15 +109,30 @@ internal sealed class CaretWord
                 current.nativeCaretEnd != nativeCaretEnd || current.nativeWordStart != nativeWordStart ||
                 current.nativeWordEnd != nativeWordEnd || current.Text != Text)
                 return false;
-            return SetNativeSelection(nativeEdit, nativeWordStart, nativeWordEnd);
+            if(!IsSelection && !SetNativeSelection(nativeEdit,nativeWordStart,nativeWordEnd))return false;
+            current=ReadNative(nativeEdit);
+            return current!=null && current.nativeCaretStart==nativeWordStart &&
+                current.nativeCaretEnd==nativeWordEnd && current.Text==Text;
         }
 
 
         var ranges = pattern.GetSelection();
         if (ranges.Length != 1 || !ranges[0].Compare(caret) || word.GetText(16385) != Text)
             return false;
-        word.Select();
-        return true;
+        // Browser editors can collapse a programmatic selection before text arrives.
+        // For one adjacent letter no selection round trip is necessary.
+        if (!IsSelection && Text.Length==1 && Char.IsLetter(Text[0])) {
+            if (caret.CompareEndpoints(TextPatternRangeEndpoint.Start,word,TextPatternRangeEndpoint.End)==0)
+                erase=Erase.Backward;
+            else if (caret.CompareEndpoints(TextPatternRangeEndpoint.Start,word,TextPatternRangeEndpoint.Start)==0)
+                erase=Erase.Forward;
+            else return false;
+            return true;
+        }
+        if (!IsSelection) word.Select();
+        ranges=pattern.GetSelection();
+        return ranges.Length==1 && !IsEmpty(ranges[0]) &&
+            ranges[0].Compare(word) && ranges[0].GetText(16385)==Text;
     }
 
     public void RestoreCaret()

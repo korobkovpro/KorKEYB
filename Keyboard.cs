@@ -83,6 +83,14 @@ internal sealed partial class Keyboard : IDisposable
         return text.Length >= 3 ? PartnerWords.Contains(text) :
             text.Length == 2 && PartnerWords.IsFrequent(text);
     }
+    private bool CyrillicContinuation(string text)
+    {
+        // A single pending preposition followed by an explicitly typed Cyrillic
+        // word can be resolved even when that inflection is absent from the list.
+        return pendingPronoun.Length==1 && pendingTranslation.Equals("в",StringComparison.OrdinalIgnoreCase) &&
+            text.Length>=5 && text.All(c=>c>=0x400 && c<=0x52f && Char.IsLetter(c)) &&
+            text.Skip(1).All(Char.IsLower);
+    }
     private bool Skip(string reason)
     {
         Data.NoteSkip(reason);
@@ -280,13 +288,13 @@ internal sealed partial class Keyboard : IDisposable
 #if !REPLAY
         if (pendingPronoun.Length!=0 && trailing==" " && input.VirtualKey==0x20 &&
             (Pressed(0x5b) || Pressed(0x5c))) return false;
-#endif
         // Modifier-only layout changes leave the text and caret in place.
         if (pendingPronoun.Length != 0 && trailing == " " &&
             (input.VirtualKey == 0xa2 || input.VirtualKey == 0xa3 ||
              input.VirtualKey == 0xa4 || input.VirtualKey == 0xa5 ||
              input.VirtualKey == 0x5b || input.VirtualKey == 0x5c))
             return false;
+#endif
         if (Modified() || !GetTarget(out focus, out layout) || IsPassword(focus))
         {
             ClearContext();
@@ -557,13 +565,18 @@ internal sealed partial class Keyboard : IDisposable
         {
             try
             {
-                var atCaret = CaretWord.Read(focus);
-                if (atCaret == null)
-                {
-                    Thread.Sleep(60);
-                    if (revision != Volatile.Read(ref inputRevision))
-                        return;
-                    atCaret = CaretWord.Read(focus);
+                CaretWord atCaret=null;
+                // Chromium can temporarily invalidate a range while updating its accessibility tree.
+                // Retry only the read. A replacement must never be replayed.
+                for(int attempt=0;attempt<3 && atCaret==null;attempt++) {
+                    if(attempt!=0) Thread.Sleep(55*attempt);
+                    IntPtr readingFocus,readingLayout;
+                    if(revision!=Volatile.Read(ref inputRevision) ||
+                        !GetTarget(out readingFocus,out readingLayout) || readingFocus!=focus ||
+                        readingLayout!=layout || IsPassword(focus)) return;
+                    try { atCaret=CaretWord.Read(focus); }
+                    catch(ElementNotAvailableException) { if(attempt==2) return; }
+                    catch(COMException) { if(attempt==2) return; }
                 }
                 if (atCaret == null || (!atCaret.IsSelection && focus == lastFocus && word.Length != 0))
                 {
@@ -582,16 +595,22 @@ internal sealed partial class Keyboard : IDisposable
                     return;
 
                 IntPtr currentFocus, currentLayout;
+                CaretWord.Erase erase;
                 if (revision != Volatile.Read(ref inputRevision) ||
                     !GetTarget(out currentFocus, out currentLayout) || currentFocus != focus ||
-                    currentLayout != layout || !atCaret.Select())
+                    currentLayout != layout || IsPassword(currentFocus) || !atCaret.Prepare(out erase))
                     return;
 
                 if (revision != Volatile.Read(ref inputRevision))
                     return;
-                if (!Replace(focus, layout, 0, converted, target))
-                    atCaret.RestoreCaret();
+                if (!Replace(focus, layout, erase==CaretWord.Erase.Backward ? 1 : 0, converted, target,
+                    null, erase==CaretWord.Erase.Forward)) {
+                    if (erase==CaretWord.Erase.Selection && !atCaret.IsSelection &&
+                        revision==Volatile.Read(ref inputRevision) && GetTarget(out currentFocus,out currentLayout) &&
+                        currentFocus==focus && currentLayout==layout) atCaret.RestoreCaret();
+                }
                 else dispatcher.BeginInvoke((Action)delegate {
+                    if (revision==Volatile.Read(ref inputRevision)) ClearContext();
                     Track(focus, false, atCaret.Text, converted);
                 });
             }
@@ -676,7 +695,7 @@ internal sealed partial class Keyboard : IDisposable
         bool fromEnglish = language == English;
         string original = word.ToString();
         bool mixed = !fromEnglish && automatic && !pendingLetter && pendingPronoun.Length != 0 &&
-            CanRevisit() && ContextWord(original) && !ExcludedApp(focus) &&
+            CanRevisit() && (ContextWord(original) || CyrillicContinuation(original)) && !ExcludedApp(focus) &&
             Data.ReplacementFor(original) == null && !Data.Blocks(original,false);
         if (mixed) {
             string prefix = pendingPronoun + " ";
@@ -778,7 +797,7 @@ internal sealed partial class Keyboard : IDisposable
         int erase = original.Length + trailing.Length - (pendingLetter ? 1 : 0);
         string suffix = trailing + pendingSuffix;
         bool includePronoun = pinned == null && automatic && fromEnglish && !fixCase && pendingPronoun.Length != 0 &&
-            CanRevisit() && ContextWord(corrected) && !pendingLetter;
+            CanRevisit() && (ContextWord(corrected) || CyrillicContinuation(corrected)) && !pendingLetter;
         if (automatic && pendingPronoun.Length != 0 && !includePronoun)
             Skip("Первое слово • контекст не подтвердил замену");
         string before = includePronoun ? pendingPronoun + " " : "";
@@ -812,9 +831,10 @@ internal sealed partial class Keyboard : IDisposable
         public HookKey Key;
         public bool Partial;
     }
-    private static List<Input> ReplacementInput(int erase,string text,EnterPress enter)
+    private static List<Input> ReplacementInput(int erase,string text,EnterPress enter,bool deleteForward=false)
     {
         var input = new List<Input>();
+        if(deleteForward) AddStroke(input,0x2e,0x53,1);
         for (int i = 0; i < erase; i++)
             AddStroke(input, Backspace, 0, 0);
         foreach (char letter in text)
@@ -830,9 +850,9 @@ internal sealed partial class Keyboard : IDisposable
     }
 
 #if !REPLAY
-    private static bool Replace(IntPtr focus, IntPtr layout, int erase, string text, IntPtr target, EnterPress enter=null)
+    private static bool Replace(IntPtr focus, IntPtr layout, int erase, string text, IntPtr target, EnterPress enter=null,bool deleteForward=false)
     {
-        var input=ReplacementInput(erase,text,enter);
+        var input=ReplacementInput(erase,text,enter,deleteForward);
         IntPtr actualFocus, actualLayout;
         if (!GetTarget(out actualFocus, out actualLayout) || actualFocus != focus || actualLayout != layout ||
             (enter!=null && (Modified() || Pressed(0x10) || IsPassword(focus))))

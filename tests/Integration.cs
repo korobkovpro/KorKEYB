@@ -161,6 +161,28 @@ internal static class Integration
                     case 40:
                         Check(field.Text, "мы там ");
                         CheckLayout("RU");
+                        Press(new[] { (char)0x25 });
+                        break;
+                    case 41:
+                        field.Text="abc 3d";
+                        field.SelectionStart=6;
+                        PressShift();
+                        break;
+                    case 42: PressShift(); break;
+                    case 43:
+                        Check(field.Text,"abc 3в");
+                        field.Select(5,1);
+                        PressShift();
+                        break;
+                    case 44: PressShift(); break;
+                    case 45:
+                        Check(field.Text,"abc 3d");
+                        field.Select(5,0);
+                        PressShift();
+                        break;
+                    case 46: PressShift(); break;
+                    case 47:
+                        Check(field.Text,"abc 3в");
                         File.WriteAllText(args[0], "PASS: cold selected phrase, selection longer than 64 characters, unchanged outside text, whole words, repeated double Shift, protected first word and conjunction.");
                         form.Close();
                         break;

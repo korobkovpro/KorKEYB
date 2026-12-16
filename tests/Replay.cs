@@ -17,11 +17,11 @@ internal sealed partial class Keyboard
     static IntPtr FindLayout(int id) { return (IntPtr)id; }
     static bool Modified() { return false; }
     static bool IsPassword(IntPtr focus) { return false; }
-    static bool Replace(IntPtr focus, IntPtr layout, int erase, string text, IntPtr target, EnterPress enter=null)
+    static bool Replace(IntPtr focus, IntPtr layout, int erase, string text, IntPtr target, EnterPress enter=null,bool deleteForward=false)
     {
         if (partial && enter!=null) {enter.Partial=true;return false;}
         // Play the production batch in order, including the Enter down passed through by the hook.
-        foreach(var stroke in ReplacementInput(erase,text,enter)) {
+        foreach(var stroke in ReplacementInput(erase,text,enter,deleteForward)) {
             var k=stroke.Data.Keyboard;
             if((k.Flags & 2)!=0) continue;
             if(k.Key==Backspace) output=output.Substring(0,output.Length-1);
@@ -133,6 +133,14 @@ internal sealed partial class Keyboard
     static void RunTests()
     {
         TestSync();
+        var back=ReplacementInput(1,"в",null);
+        var forward=ReplacementInput(0,"в",null,true);
+        var selected=ReplacementInput(0,"в",null);
+        if(back.Count!=4 || back[0].Data.Keyboard.Key!=Backspace ||
+           forward.Count!=4 || forward[0].Data.Keyboard.Key!=0x2e ||
+           forward[0].Data.Keyboard.Flags!=1 || selected.Count!=2 ||
+           back[2].Data.Keyboard.Scan!='в' || forward[2].Data.Keyboard.Scan!='в' ||
+           selected[0].Data.Keyboard.Scan!='в') throw new Exception("Single letter replacement");
         partial=true;
         Test("ghbdtn\r","ghbdtn",skipped:true);
         partial=false;
@@ -229,6 +237,10 @@ internal sealed partial class Keyboard
         Test("jib,rf/", "ошибка.");
         Test("Gbitn", "Gbitn");
         Test("D ", "D ");
+        Test("D |[jcnt ", "В хосте ");
+        Test("D |[jcnt ", "D хосте ",exception:"D");
+        Test("D drive ", "D drive ");
+        Test("D [jcnt ", "В хосте ");
         Test("hello, world ", "hello, world ");
         Test("ghbdtn ", "привет ");
         Test("test jib,rf/", "test ошибка.");
