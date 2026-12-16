@@ -18,7 +18,8 @@ internal sealed class Diagnostics : Form
     int page, range = 3, revision;
     DateTime day;
     Label status, periodText, autoText, manualText, info, emptyHistory, emptyWords, learned;
-    Panel autoBar, manualBar;
+    Panel autoBar, manualBar, skipped;
+    DataGridView reasons;
     DataGridView history, words;
     TextBox search;
     readonly Button[] filters = new Button[5];
@@ -153,7 +154,12 @@ internal sealed class Diagnostics : Form
             Caption(card,labels[i],13,10,151,25,13,muted);
             values[i]=Caption(card,"",13,38,154,54,29,i==0 ? accent : ForeColor,true);
         }
-        Caption(p,"Способ исправления",0,177,500,30,16,ForeColor,true);
+        Caption(p,"Способ исправления",0,177,420,30,16,ForeColor,true);
+        ActionButton(p,"Причины пропусков",512,173,216,34,delegate {
+            skipped.Visible=true;
+            skipped.BringToFront();
+            ShowSkips();
+        });
         autoBar=new Panel {BackColor=accent}; manualBar=new Panel {BackColor=Color.FromArgb(126,205,179)};
         p.Controls.AddRange(new Control[]{autoBar,manualBar});
         autoText=Caption(p,"",0,236,354,26,14,accent);
@@ -161,9 +167,25 @@ internal sealed class Diagnostics : Form
         manualText.TextAlign=ContentAlignment.MiddleRight;
         learned=Caption(p,"",0,283,728,32,14,ForeColor);
         info=Caption(p,"",0,322,728,58,13,muted);
+        skipped=new Panel {Bounds=Box(0,0,728,390), Visible=false, BackColor=BackColor};
+        p.Controls.Add(skipped);
+        Caption(skipped,"Почему замена не сработала",0,0,490,34,17,ForeColor,true);
+        ActionButton(skipped,"К статистике",566,0,162,34,delegate { skipped.Visible=false; Summary(); });
+        Caption(skipped,"За этот запуск на этом устройстве. Пропуск не всегда означает ошибку.",0,40,728,30,14,muted);
+        reasons=Grid(skipped,82,300,new[]{"Причина","Случаев","Последний раз"},new[]{458,106,164});
+    }
+    void ShowSkips()
+    {
+        reasons.Rows.Clear();
+        foreach(var key in data.Skips.Keys.OrderByDescending(k=>data.LastSkip[k]))
+            reasons.Rows.Add(key,data.Skips[key],data.LastSkip[key].ToString("dd.MM  HH:mm:ss"));
+        if(data.Skips.Count==0) reasons.Rows.Add("Пропусков пока нет","—","—");
+        reasons.ClearSelection();
+        Notice("В диагностике пропусков сохраняются только причины, время и количество. Текст не записывается.");
     }
     void Summary()
     {
+        if(skipped.Visible) { ShowSkips(); return; }
         int count=new[]{1,7,30,0}[range];
         for(int i=0;i<4;i++) ranges[i].BackColor=i==range ? blue : panel;
         var t=data.Period(count,day);

@@ -33,7 +33,7 @@ internal sealed partial class Keyboard
         var map = Language(layout) == Ukrainian ? "йцукенгшщзхїфівапролджєячсмитьбю." : "йцукенгшщзхъфывапролджэячсмитьбю.";
         return key.Shift ? Char.ToUpperInvariant(map[i]) : map[i];
     }
-    static void Test(string input, string expected, bool ru = true, string exception = null, bool cancel = false, string key = null, string replacement = null)
+    static void Test(string input, string expected, bool ru = true, string exception = null, bool cancel = false, string key = null, string replacement = null, bool skipped = false)
     {
         var k = new Keyboard();
         k.Configure(ru);
@@ -43,6 +43,8 @@ internal sealed partial class Keyboard
         active = FindLayout(English);
         uint time = 0;
         foreach (char c in input) {
+            if(c=='|') { active = FindLayout(k.Partner); continue; }
+            if(c=='~') { time+=6100; continue; }
             shifted = Char.IsUpper(c) || c == '&' || c == '?';
             char actual = Translate(new Key { VirtualKey = c, Shift = shifted }, active);
             if (!k.ProcessKey(new HookKey { VirtualKey = c, Time = time += 80 })) output += actual;
@@ -52,6 +54,7 @@ internal sealed partial class Keyboard
             if (k.Data.History.Count != 1 || !k.Data.History[0].Undone || k.Data.Undone != 1)
                 throw new Exception("Undo did not mark the correction");
         }
+        if(skipped && k.Data.Skips.Count==0) throw new Exception("Missing skip diagnostic");
         if (output != expected) throw new Exception(input + " => " + output + " expected " + expected);
         passed++;
     }
@@ -130,10 +133,28 @@ internal sealed partial class Keyboard
         Test("A vs B ", "A vs B ");
         Test("Vs nfv ", "Vs nfv ", cancel:true);
         Test("Vs nfv ", "Vs там ", exception:"Vs");
+        Test("z yt pyf.!", "я не знаю!");
+        Test("z |yt pyf.!", "я не знаю!");
+        Test("z yt ", "z yt ", cancel:true);
+        Test("z |yt ", "z не ", cancel:true);
+        Test("z yt ", "z не ", exception:"z", skipped:true);
+        Test("z ~yt ", "z не ", skipped:true);
+        Test("z axis ", "z axis ", skipped:true);
+        Test("Vs Code ", "Vs Code ", skipped:true);
+        Test("z yf ", "я на ");
+        Test("end. z yt ", "end. я не ");
+        Test("z |nfv ", "я там ");
+        Test("Vs |nfv ", "Мы там ");
+        Test("z |yt ", "z не ", exception:"z");
+        Test("z yt ", "z yt ", exception:"yt", skipped:true);
+        Test("z |yt ", "я не ",false);
+        Test("vyt yflj ", "мне надо ");
+        Test("Vs nfv ,skb ", "Мы там были ");
+        Test("'nj ghbvth ", "это пример ");
         Test("z pfitk ", "я зашел ");
         Test("Z pfitk ", "Я зашел ");
         Test("z ", "z ");
-        Test("z axis ", "z axis ");
+        Test("z  yt ", "z  не ");
         Test("z  pfitk ", "z  зашел ");
         Test("z pfitk ", "z зашел ", exception:"z");
         Test("jy nfv ", "он там ");

@@ -11,6 +11,11 @@ if ($PSVersionTable.PSEdition -eq 'Core' -and $IsWindows) {
 }
 if ($PSVersionTable.PSEdition -eq 'Desktop') {
     Add-Type -AssemblyName System.Net.Http
+    $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+    & $compiler /nologo /reference:System.Net.Http.dll "/out:$root\ReportTest.exe" "$PSScriptRoot\ReportTest.cs"
+    if ($LASTEXITCODE) { throw 'Report test compilation failed' }
+    & "$root\ReportTest.exe" $exe
+    if ($LASTEXITCODE) { throw 'Report check failed' }
     $create = $assembly.GetType('SourceUpdates').GetMethod('CreateClient',[Reflection.BindingFlags]'Static,NonPublic')
     $previous = [Net.ServicePointManager]::SecurityProtocol
     try {

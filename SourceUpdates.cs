@@ -12,13 +12,13 @@ using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
-[assembly: AssemblyVersion("1.4.1.0")]
+[assembly: AssemblyVersion("1.5.0.0")]
 internal static class SourceUpdates
 {
     const string Api = "https://api.github.com/repos/korobkovpro/KorKEYB/releases/latest";
     const string Package = "KorKEYB-windows.zip";
     static readonly string Root = AppDomain.CurrentDomain.BaseDirectory;
-    static readonly Version Current = Assembly.GetExecutingAssembly().GetName().Version;
+    internal static readonly Version Current = Assembly.GetExecutingAssembly().GetName().Version;
     public static string Number { get { return Current.ToString(3); } }
     public const string ReleaseDate = "16.12.2026";
     static bool busy;
@@ -37,28 +37,53 @@ internal static class SourceUpdates
         return new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(await client.GetStringAsync(Api));
     }
 
+    internal static Version ParseRelease(Dictionary<string,object> release)
+    {
+        string tag=(string)release["tag_name"];
+        Version v;
+        if(!tag.StartsWith("v") || !Version.TryParse(tag.Substring(1),out v) ||
+            v.Build<0 || tag!="v"+v.ToString(3)) throw new InvalidDataException("Неверный номер выпуска.");
+        return new Version(v.Major,v.Minor,v.Build,0);
+    }
+
+    internal static void MarkChecked()
+    {
+        try {
+            string stamp=Personal.MachinePath("update-check.txt");
+            Directory.CreateDirectory(Path.GetDirectoryName(stamp));
+            File.WriteAllText(stamp,DateTime.UtcNow.ToString("o"));
+        } catch(IOException) {} catch(UnauthorizedAccessException) {}
+    }
+
+    static SourceReport dialog;
     public static async void Check(bool manual, Func<bool> ready, Action restart)
     {
-        if (busy) return;
-        string stamp = Personal.MachinePath("update-check.txt");
+        if (busy) {
+            if(manual && dialog!=null) dialog.Activate();
+            else if(manual) MessageBox.Show("Проверка версии уже выполняется. Повторите через несколько секунд.","KorKEYB");
+            return;
+        }
+        string stamp=Personal.MachinePath("update-check.txt");
         if (!manual && File.Exists(stamp) && DateTime.UtcNow - File.GetLastWriteTimeUtc(stamp) < TimeSpan.FromDays(1)) return;
-        busy = true;
+        busy=true;
         try {
-            using (var client = CreateClient()) {
-                var release = await Latest(client);
-                string tag = (string)release["tag_name"];
+            using (var client=CreateClient()) {
+                Dictionary<string,object> release;
                 Version version;
-                if (!tag.StartsWith("v") || !Version.TryParse(tag.Substring(1), out version) ||
-                    version.Build < 0 || tag != "v" + version.ToString(3)) throw new InvalidDataException("Неверный номер выпуска.");
-                version = new Version(version.Major, version.Minor, version.Build, 0);
-                try {
-                    Directory.CreateDirectory(Path.GetDirectoryName(stamp));
-                    File.WriteAllText(stamp, DateTime.UtcNow.ToString("o"));
-                } catch (IOException) {} catch (UnauthorizedAccessException) {}
-                if (version <= Current) {
-                    if (manual) MessageBox.Show("Установлена актуальная версия " + Number, "KorKEYB");
-                    return;
+                if(manual) {
+                    using(dialog=new SourceReport()) {
+                        if(dialog.ShowDialog()!=DialogResult.OK || dialog.Release==null)return;
+                        release=dialog.Release;
+                        version=dialog.Available;
+                    }
+                    dialog=null;
+                } else {
+                    release=await Latest(client);
+                    version=ParseRelease(release);
+                    MarkChecked();
                 }
+                if(version<=Current)return;
+                string tag=(string)release["tag_name"];
                 var assets = (System.Collections.IEnumerable)release["assets"];
                 var asset = assets.Cast<Dictionary<string,object>>().Single(a => (string)a["name"] == Package);
                 string digest = (string)asset["digest"];
@@ -79,7 +104,7 @@ internal static class SourceUpdates
             if (manual) MessageBox.Show("Не удалось получить данные с GitHub. " + e.GetBaseException().Message, "KorKEYB");
         } catch (Exception e) {
             if (manual) MessageBox.Show("Обновление не выполнено. " + e.Message, "KorKEYB");
-        } finally { busy = false; }
+        } finally { dialog=null; busy = false; }
     }
 
     // Only replace distribution files. Never extract arbitrary archive paths.

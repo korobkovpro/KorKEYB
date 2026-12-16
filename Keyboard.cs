@@ -63,6 +63,16 @@ internal sealed partial class Keyboard : IDisposable
     }
     private string pendingPronoun = "";
     private uint pronounTime;
+    private bool ContextWord(string text)
+    {
+        return text.Length >= 3 ? PartnerWords.Contains(text) :
+            text.Length == 2 && PartnerWords.IsFrequent(text);
+    }
+    private bool Skip(string reason)
+    {
+        Data.NoteSkip(reason);
+        return false;
+    }
     private bool firstWord = true;
     private bool cleanBoundary = true;
     private string trailing = "";
@@ -244,13 +254,26 @@ internal sealed partial class Keyboard : IDisposable
     private bool ProcessKey(HookKey input)
     {
         IntPtr focus, layout;
+        // Win+Space changes the layout without inserting another space.
+#if !REPLAY
+        if (pendingPronoun.Length!=0 && trailing==" " && input.VirtualKey==0x20 &&
+            (Pressed(0x5b) || Pressed(0x5c))) return false;
+#endif
+        // Modifier-only layout changes leave the text and caret in place.
+        if (pendingPronoun.Length != 0 && trailing == " " &&
+            (input.VirtualKey == 0xa2 || input.VirtualKey == 0xa3 ||
+             input.VirtualKey == 0xa4 || input.VirtualKey == 0xa5 ||
+             input.VirtualKey == 0x5b || input.VirtualKey == 0x5c))
+            return false;
         if (Modified() || !GetTarget(out focus, out layout) || IsPassword(focus))
         {
             ClearContext();
             return false;
         }
 
-        if (focus != lastFocus || (layout != lastLayout && (undo == null || (layout != undo.Target && layout != undo.Source))))
+        bool continued = focus == lastFocus && Language(lastLayout) == English &&
+            Language(layout) == Partner && pendingPronoun.Length != 0 && trailing == " ";
+        if (focus != lastFocus || (!continued && layout != lastLayout && (undo == null || (layout != undo.Target && layout != undo.Source))))
         {
             knownRun = 0;
             afterQuestion = false;
@@ -282,7 +305,10 @@ internal sealed partial class Keyboard : IDisposable
         char alternate = other == IntPtr.Zero ? '\0' : Translate(key, other);
         var currentWords = language == English ? englishWords : PartnerWords;
 
-        if (unchecked(input.Time - pronounTime) > 6000) pendingPronoun = "";
+        if (pendingPronoun.Length != 0 && unchecked(input.Time - pronounTime) > 6000) {
+            Skip("Первое слово • пауза дольше 6 секунд");
+            pendingPronoun = "";
+        }
         bool questionKey = letter == '&' && alternate == '?' && word.Length >= 5;
         if (questionKey || letter == ' ' || (Char.IsPunctuation(letter) && letter != '\'' &&
             (!Char.IsLetter(alternate) || Data.ReplacementFor(word.ToString()) != null || (currentWords.Contains(word.ToString()) &&
@@ -293,8 +319,10 @@ internal sealed partial class Keyboard : IDisposable
                 Correct(focus, layout, true, false, ((questionKey || (letter == '/' && alternate == '.')) ? alternate : letter).ToString()))
                 return true;
 
+            if (pendingPronoun.Length != 0)
+                Skip("Первое слово • контекст не подтвердил замену");
             // Keep uppercase acronyms and user exceptions intact.
-            if (firstWord && language == English && !special && !convertedWord &&
+            if (firstWord && language == English && !special && !convertedWord && !ExcludedApp(focus) &&
                 trailing.Length == 0 && letter == ' ' && (pendingTranslation = Opening(other)).Length != 0) {
                 pendingPronoun = word.ToString();
                 pronounTime = input.Time;
@@ -304,8 +332,8 @@ internal sealed partial class Keyboard : IDisposable
                 knownRun = currentWords.Contains(word.ToString()) ? Math.Min(2, knownRun + 1) : 0;
                 firstWord = false;
             }
-            if (letter == 63 || letter == 33) {
-                afterQuestion = true;
+            if (letter == 63 || letter == 33 || letter == 46) {
+                afterQuestion = letter != 46;
                 knownRun = 0;
                 firstWord = true;
             } else if (word.Length != 0 && trailing.Length == 0) afterQuestion = false;
@@ -561,6 +589,24 @@ internal sealed partial class Keyboard : IDisposable
 
         bool fromEnglish = language == English;
         string original = word.ToString();
+        bool mixed = !fromEnglish && automatic && !pendingLetter && pendingPronoun.Length != 0 &&
+            !Data.Blocks(pendingPronoun,false) && ContextWord(original) && !ExcludedApp(focus) &&
+            Data.ReplacementFor(original) == null && !Data.Blocks(original,false);
+        if (mixed) {
+            string prefix = pendingPronoun + " ";
+            string translated = pendingTranslation + " ";
+            if (!Replace(focus,layout,prefix.Length+original.Length,translated+original+pendingSuffix,layout))
+                return Skip("Редактор не принял замену");
+            undo = new Replacement { Before=prefix, After=translated, Automatic=true, Source=layout,
+                Target=layout, SourceText=original, TargetText=original,
+                Entry=Track(focus,true,pendingPronoun,pendingTranslation) };
+            pendingPronoun="";
+            trailing=pendingSuffix;
+            convertedWord=true;
+            afterQuestion=pendingSuffix=="?" || pendingSuffix=="!";
+            firstWord=afterQuestion;
+            return true;
+        }
         if (automatic && pendingLetter && Data.WaitForBoundary(original)) return false;
         string pinned = automatic && !pendingLetter ? Data.ReplacementFor(original) : null;
         int outputLanguage = fixCase ? language : (fromEnglish ? Partner : English);
@@ -593,7 +639,7 @@ internal sealed partial class Keyboard : IDisposable
             var targetWords = fromEnglish ? PartnerWords : englishWords;
             if (ExcludedApp(focus)) return false;
             if (Data.Blocks(original, pendingLetter)) {
-                if (!pendingLetter) { Data.Hit(original); }
+                if (!pendingLetter) { Data.Hit(original); Skip("Слово в исключениях"); }
                 return false;
             }
             if (pinned == null) {
@@ -612,24 +658,35 @@ internal sealed partial class Keyboard : IDisposable
                 if (fixCase || (shortStart && doubled))
                     corrected = corrected[0] + corrected.Substring(1).ToLowerInvariant();
                 if (!fixCase && !shortStart) {
-                    if (original.Length > 1 && original.All(Char.IsUpper)) return false;
+                    if (original.Length > 1 && original.All(Char.IsUpper))
+                        return pendingLetter ? false : Skip("Заглавные буквы • возможная аббревиатура");
                     if (original.Skip(1).Any(Char.IsUpper) && original.Any(Char.IsLower)) return false;
-                    if (knownRun >= 2 && (original.Length < 4 || !targetWords.Contains(corrected))) return false;
-                    if (!pendingLetter && !targetWords.Contains(corrected) && sourceWords.NearCommonWord(original)) return false;
+                    if (knownRun >= 2 && (original.Length < 4 || !targetWords.Contains(corrected)))
+                        return pendingLetter ? false : Skip("Контекст текущего языка");
+                    if (!pendingLetter && !targetWords.Contains(corrected) && sourceWords.NearCommonWord(original))
+                        return Skip("Вероятная опечатка в текущем языке");
                     bool questionEvidence = fromEnglish && pendingSuffix == "?" && original.Length >= 8;
-                    if (!sourceWords.Favors(original, corrected, targetWords, pendingLetter, firstWord && !questionEvidence))
-                        return false;
+                    if (!sourceWords.Favors(original, corrected, targetWords, pendingLetter, firstWord && !questionEvidence)) {
+                        if (pendingLetter || (firstWord && fromEnglish && pendingSuffix==" " && Opening(target)!=""))
+                            return false;
+                        if (sourceWords.Contains(original))
+                            return targetWords.Contains(corrected) ? Skip("Оба варианта есть в словарях") : false;
+                        return Skip(firstWord ? "Первое слово • недостаточно уверенности" :
+                            "Словарь не подтвердил замену");
+                    }
                 }
             }
         }
         int erase = original.Length + trailing.Length - (pendingLetter ? 1 : 0);
         string suffix = trailing + pendingSuffix;
         bool includePronoun = pinned == null && automatic && fromEnglish && !fixCase && pendingPronoun.Length != 0 &&
-            original.Length >= 3 && PartnerWords.Contains(corrected);
+            !Data.Blocks(pendingPronoun,false) && ContextWord(corrected);
+        if (automatic && pendingPronoun.Length != 0 && !includePronoun)
+            Skip("Первое слово • контекст не подтвердил замену");
         string before = includePronoun ? pendingPronoun + " " : "";
         string after = includePronoun ? pendingTranslation + " " : "";
         if (!Replace(focus, layout, erase + before.Length, after + corrected + suffix, target))
-            return false;
+            return automatic ? Skip("Редактор не принял замену") : false;
 
         pendingPronoun = "";
         var entry = Track(focus, automatic, before.Length == 0 ? original : before.TrimEnd(),
@@ -812,6 +869,17 @@ internal sealed partial class Keyboard : IDisposable
 
 internal sealed partial class Personal
 {
+    // Session-only decisions. Never retain the input, app name or window title.
+    public readonly Dictionary<string,int> Skips = new Dictionary<string,int>();
+    public readonly Dictionary<string,DateTime> LastSkip = new Dictionary<string,DateTime>();
+    public void NoteSkip(string reason)
+    {
+        int count;
+        Skips.TryGetValue(reason,out count);
+        Skips[reason]=count+1;
+        LastSkip[reason]=DateTime.Now;
+        Revision++;
+    }
     public long Auto, Manual, Undone, Protected;
     public readonly Dictionary<string,int> Words = new Dictionary<string,int>(StringComparer.Ordinal);
     public readonly HashSet<string> Apps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
