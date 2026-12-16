@@ -21,8 +21,8 @@ foreach ($lang in 'en','ru','uk') {
 }
 Compare-Upstream Hunspell 7.0.1 'aarondandy/WeCantSpell.Hunspell/releases/latest' tag_name
 Compare-Upstream FlaUI v5.0.0 'FlaUI/FlaUI/releases/latest' tag_name
-Compare-Upstream OopsLayout a828e79c65a44e1842d3f687bd28ea3af44e0522 'MnimiMi/OopsLayout/commits?per_page=1' sha
-Compare-Upstream Switcher3way 49040bef9644abbcb932cda1cb87d34f2a43bca6 'WhisKeySwitch/Switcher3way/commits?per_page=1' sha
+Compare-Upstream OopsLayout b3c97ed4b1d2a21b0fe48363e5cc45aa87016a3b 'MnimiMi/OopsLayout/commits?per_page=1' sha
+Compare-Upstream Switcher3way 2d588132f0822c2c32984eaac2a1220ebf51faab 'WhisKeySwitch/Switcher3way/commits?per_page=1' sha
 Compare-Upstream LibreOffice 79195b017e6d70151337856c59e7d13d311d6630 'LibreOffice/dictionaries/commits?per_page=1' sha
 $report | Set-Content sources.md
 $report | Add-Content $env:GITHUB_STEP_SUMMARY

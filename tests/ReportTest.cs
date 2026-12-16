@@ -13,7 +13,7 @@ sealed class ReportTest : HttpMessageHandler
         var status=url.Contains("Switcher3way") ? HttpStatusCode.Forbidden : HttpStatusCode.OK;
         string body=url.Contains("FlaUI") ? "{\"tag_name\":\"v5.0.0\"}" :
             url.Contains("Hunspell") ? "{\"tag_name\":\"8.0.0\"}" :
-            url.Contains("OopsLayout") ? "[{\"sha\":\"a828e79c65a44e1842d3f687bd28ea3af44e0522\"}]" : "{}";
+            url.Contains("OopsLayout") ? "[{\"sha\":\"b3c97ed4b1d2a21b0fe48363e5cc45aa87016a3b\"}]" : "{}";
         return Task.FromResult(new HttpResponseMessage(status) { Content=new StringContent(body) });
     }
 

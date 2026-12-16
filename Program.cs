@@ -43,6 +43,10 @@ internal sealed class SettingsWindow : Form
     private readonly Keyboard keyboard = new Keyboard();
     private readonly NotifyIcon tray;
     private readonly System.Windows.Forms.Timer layoutTimer;
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern int RegisterWindowMessage(string name);
+    static readonly int taskbarCreated=RegisterWindowMessage("TaskbarCreated");
+    int trayRetry;
     private Icon layoutIcon;
     private string shownLayout;
     private readonly Label status;
@@ -117,7 +121,14 @@ internal sealed class SettingsWindow : Form
         tray = new NotifyIcon { Icon = SystemIcons.Application, Text = "KorKEYB", Visible = true, ContextMenuStrip = menu };
         tray.DoubleClick += (sender, args) => OpenSettings();
         layoutTimer = new System.Windows.Forms.Timer { Interval = 120 };
-        layoutTimer.Tick += (sender, args) => UpdateLayoutIcon();
+        layoutTimer.Tick += delegate {
+            UpdateLayoutIcon();
+            // NotifyIcon also handles TaskbarCreated, but Explorer may not be ready yet.
+            if(trayRetry>0 && --trayRetry==0 && !closing) {
+                tray.Visible=false;
+                tray.Visible=true;
+            }
+        };
         UpdateLayoutIcon();
         string lastError = keyboard.Data.Error;
         layoutTimer.Tick += delegate {
@@ -219,6 +230,12 @@ internal sealed class SettingsWindow : Form
                 layoutIcon.Dispose();
         }
         base.Dispose(disposing);
+    }
+
+    protected override void WndProc(ref Message message)
+    {
+        if(taskbarCreated!=0 && message.Msg==taskbarCreated) trayRetry=12;
+        base.WndProc(ref message);
     }
 
     private void UpdateLayoutIcon()

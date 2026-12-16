@@ -25,7 +25,7 @@ internal sealed class Diagnostics : Form
     readonly Button[] filters = new Button[5];
     int filterIndex;
     Button editRule, confirmRule, blockRule, deleteRule;
-    Label matched;
+    Label matched, contextStats;
 
     int U(int n) { return (int)Math.Round(n*scale, MidpointRounding.AwayFromZero); }
     Rectangle Box(int x,int y,int w,int h) { return Rectangle.FromLTRB(U(x),U(y),U(x+w),U(y+h)); }
@@ -169,13 +169,15 @@ internal sealed class Diagnostics : Form
         info=Caption(p,"",0,322,728,58,13,muted);
         skipped=new Panel {Bounds=Box(0,0,728,390), Visible=false, BackColor=BackColor};
         p.Controls.Add(skipped);
-        Caption(skipped,"Почему замена не сработала",0,0,490,34,17,ForeColor,true);
+        Caption(skipped,"Диагностика ввода",0,0,490,34,17,ForeColor,true);
         ActionButton(skipped,"К статистике",566,0,162,34,delegate { skipped.Visible=false; Summary(); });
-        Caption(skipped,"За этот запуск на этом устройстве. Пропуск не всегда означает ошибку.",0,40,728,30,14,muted);
-        reasons=Grid(skipped,82,300,new[]{"Причина","Случаев","Последний раз"},new[]{458,106,164});
+        contextStats=Caption(skipped,"",0,40,728,30,14,muted);
+        reasons=Grid(skipped,82,300,new[]{"Причина пропуска","Случаев","Последний раз"},new[]{458,106,164});
     }
     void ShowSkips()
     {
+        contextStats.Text="За запуск   •   Восстановлено слов   "+data.RecoveredWords+
+             "   •   Символов при смене раскладки   "+data.FastKeys;
         reasons.Rows.Clear();
         foreach(var key in data.Skips.Keys.OrderByDescending(k=>data.LastSkip[k]))
             reasons.Rows.Add(key,data.Skips[key],data.LastSkip[key].ToString("dd.MM  HH:mm:ss"));

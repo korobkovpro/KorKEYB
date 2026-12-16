@@ -33,7 +33,7 @@ internal sealed partial class Keyboard
         var map = Language(layout) == Ukrainian ? "йцукенгшщзхїфівапролджєячсмитьбю." : "йцукенгшщзхъфывапролджэячсмитьбю.";
         return key.Shift ? Char.ToUpperInvariant(map[i]) : map[i];
     }
-    static void Test(string input, string expected, bool ru = true, string exception = null, bool cancel = false, string key = null, string replacement = null, bool skipped = false)
+    static void Test(string input, string expected, bool ru = true, string exception = null, bool cancel = false, string key = null, string replacement = null, bool skipped = false, int recovered = -1, int fast = -1)
     {
         var k = new Keyboard();
         k.Configure(ru);
@@ -44,8 +44,9 @@ internal sealed partial class Keyboard
         uint time = 0;
         foreach (char c in input) {
             if(c=='|') { active = FindLayout(k.Partner); continue; }
+            if(c=='^') { active = FindLayout(English); continue; }
             if(c=='~') { time+=6100; continue; }
-            shifted = Char.IsUpper(c) || c == '&' || c == '?';
+            shifted = c=='!' || Char.IsUpper(c) || c == '&' || c == '?';
             char actual = Translate(new Key { VirtualKey = c, Shift = shifted }, active);
             if (!k.ProcessKey(new HookKey { VirtualKey = c, Time = time += 80 })) output += actual;
         }
@@ -54,6 +55,8 @@ internal sealed partial class Keyboard
             if (k.Data.History.Count != 1 || !k.Data.History[0].Undone || k.Data.Undone != 1)
                 throw new Exception("Undo did not mark the correction");
         }
+        if(recovered>=0 && k.Data.RecoveredWords!=recovered) throw new Exception(input+" recovered "+k.Data.RecoveredWords+" output "+output);
+        if(fast>=0 && k.Data.FastKeys!=fast) throw new Exception(input+" fast "+k.Data.FastKeys);
         if(skipped && k.Data.Skips.Count==0) throw new Exception("Missing skip diagnostic");
         if (output != expected) throw new Exception(input + " => " + output + " expected " + expected);
         passed++;
@@ -120,6 +123,29 @@ internal sealed partial class Keyboard
     static void RunTests()
     {
         TestSync();
+        Test("Cegth! Ghbdtn","Супер! Привет");
+        Test("Kexit ljvf ","Лучше дома ",recovered:1);
+        Test("kexit now ","kexit now ",recovered:0);
+        Test("kexit ljvf ","kexit дома ",exception:"kexit",recovered:0);
+        Test("kexit  ljvf ","kexit  дома ",recovered:0);
+        Test("kexit |ljvf ","лучше дома ",recovered:1);
+        Test("kexit ljvf ","kexit ljvf ",cancel:true);
+        Test("kexit ","kexit ");
+        Test("kexit ljvf ","kexit поле ",key:"ljvf",replacement:"поле",recovered:0);
+        Test("Hello! World","Hello! World");
+        Test("Cegth! ","Cegth! ",exception:"Cegth");
+        Test("GHbdtn ","Привет ");
+        Test("GHBDTN ","GHBDTN ");
+        Test("GitHub ","GitHub ");
+        Test("ult z ,sk ","где я был ",recovered:2);
+        Test("ult z ,sk ","ult z ,sk ",cancel:true);
+        Test("ult z |,sk ","где я был ",recovered:2);
+        Test("blen ","blen ");
+        Test("blen ljvjq ","идут домой ",recovered:1);
+        Test("blen test ","blen test ",recovered:0);
+        Test("ult z ~,sk ","ult z был ",recovered:0);
+        Test("ghbdtn ^v^bh ","привет мир ",fast:2);
+        Test("ghbdtn ^~test ","привет test ",fast:0);
         Test("1.0.0 - 'nj ", "1.0.0 - это ");
         Test("'nj ", "это ");
         Test("'nj", "'nj");
