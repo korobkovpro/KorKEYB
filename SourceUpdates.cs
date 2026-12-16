@@ -12,7 +12,7 @@ using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
-[assembly: AssemblyVersion("1.4.0.0")]
+[assembly: AssemblyVersion("1.4.1.0")]
 internal static class SourceUpdates
 {
     const string Api = "https://api.github.com/repos/korobkovpro/KorKEYB/releases/latest";
@@ -23,6 +23,20 @@ internal static class SourceUpdates
     public const string ReleaseDate = "16.12.2026";
     static bool busy;
 
+    internal static HttpClient CreateClient()
+    {
+        // The standalone Framework compiler otherwise defaults to SSL3/TLS 1.0 on some PCs.
+        ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+        var client = new HttpClient { Timeout = TimeSpan.FromSeconds(60), MaxResponseContentBufferSize = 16000000 };
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("KorKEYB/" + Number);
+        return client;
+    }
+
+    internal static async Task<Dictionary<string,object>> Latest(HttpClient client)
+    {
+        return new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(await client.GetStringAsync(Api));
+    }
+
     public static async void Check(bool manual, Func<bool> ready, Action restart)
     {
         if (busy) return;
@@ -30,15 +44,17 @@ internal static class SourceUpdates
         if (!manual && File.Exists(stamp) && DateTime.UtcNow - File.GetLastWriteTimeUtc(stamp) < TimeSpan.FromDays(1)) return;
         busy = true;
         try {
-            using (var client = new HttpClient { Timeout = TimeSpan.FromSeconds(60), MaxResponseContentBufferSize = 16000000 }) {
-                client.DefaultRequestHeaders.UserAgent.ParseAdd("KorKEYB/" + Number);
-                try { Directory.CreateDirectory(Path.GetDirectoryName(stamp)); File.WriteAllText(stamp, DateTime.UtcNow.ToString("o")); } catch (IOException) {} catch (UnauthorizedAccessException) {}
-                var release = new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(await client.GetStringAsync(Api));
+            using (var client = CreateClient()) {
+                var release = await Latest(client);
                 string tag = (string)release["tag_name"];
                 Version version;
                 if (!tag.StartsWith("v") || !Version.TryParse(tag.Substring(1), out version) ||
                     version.Build < 0 || tag != "v" + version.ToString(3)) throw new InvalidDataException("Неверный номер выпуска.");
                 version = new Version(version.Major, version.Minor, version.Build, 0);
+                try {
+                    Directory.CreateDirectory(Path.GetDirectoryName(stamp));
+                    File.WriteAllText(stamp, DateTime.UtcNow.ToString("o"));
+                } catch (IOException) {} catch (UnauthorizedAccessException) {}
                 if (version <= Current) {
                     if (manual) MessageBox.Show("Установлена актуальная версия " + Number, "KorKEYB");
                     return;
@@ -57,6 +73,10 @@ internal static class SourceUpdates
                 Install(Root, bytes, digest, version);
                 restart();
             }
+        } catch (TaskCanceledException) {
+            if (manual) MessageBox.Show("GitHub не ответил за 60 секунд. Повторите попытку позже.", "KorKEYB");
+        } catch (HttpRequestException e) {
+            if (manual) MessageBox.Show("Не удалось получить данные с GitHub. " + e.GetBaseException().Message, "KorKEYB");
         } catch (Exception e) {
             if (manual) MessageBox.Show("Обновление не выполнено. " + e.Message, "KorKEYB");
         } finally { busy = false; }

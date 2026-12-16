@@ -4,6 +4,24 @@ $exe = (Resolve-Path KorKEYB.exe).Path
 $assembly = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($exe))
 $install = $assembly.GetType('SourceUpdates').GetMethod('Install',[Reflection.BindingFlags]'Static,NonPublic')
 $version = $assembly.GetName().Version
+# Exercise the actual .NET Framework runtime even when CI uses PowerShell Core.
+if ($PSVersionTable.PSEdition -eq 'Core' -and $IsWindows) {
+    & powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File $PSCommandPath
+    if ($LASTEXITCODE) { throw 'Framework updater check failed' }
+}
+if ($PSVersionTable.PSEdition -eq 'Desktop') {
+    Add-Type -AssemblyName System.Net.Http
+    $create = $assembly.GetType('SourceUpdates').GetMethod('CreateClient',[Reflection.BindingFlags]'Static,NonPublic')
+    $previous = [Net.ServicePointManager]::SecurityProtocol
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::SystemDefault
+        $client = $create.Invoke($null,@())
+        if ([Net.ServicePointManager]::SecurityProtocol -ne [Net.SecurityProtocolType]::Tls12) { throw 'TLS regression' }
+        if ($client.DefaultRequestHeaders.UserAgent.ToString() -ne ('KorKEYB/'+$version.ToString(3))) { throw 'User agent' }
+        $client.Dispose()
+        Write-Output 'PASS Framework TLS 1.2 and user agent'
+    } finally { [Net.ServicePointManager]::SecurityProtocol = $previous }
+}
 $zip = (Resolve-Path KorKEYB-windows.zip).Path
 $bytes = [IO.File]::ReadAllBytes($zip)
 $digest = 'sha256:' + (Get-FileHash $zip).Hash.ToLowerInvariant()
