@@ -9,6 +9,7 @@ internal sealed partial class Keyboard
     static string output;
     static bool shifted;
     static int passed;
+    static bool partial;
     static bool GetTarget(out IntPtr focus, out IntPtr layout)
     {
         focus = (IntPtr)1; layout = active; return true;
@@ -16,9 +17,18 @@ internal sealed partial class Keyboard
     static IntPtr FindLayout(int id) { return (IntPtr)id; }
     static bool Modified() { return false; }
     static bool IsPassword(IntPtr focus) { return false; }
-    static bool Replace(IntPtr focus, IntPtr layout, int erase, string text, IntPtr target)
+    static bool Replace(IntPtr focus, IntPtr layout, int erase, string text, IntPtr target, EnterPress enter=null)
     {
-        output = output.Substring(0, output.Length - erase) + text;
+        if (partial && enter!=null) {enter.Partial=true;return false;}
+        // Play the production batch in order, including the Enter down passed through by the hook.
+        foreach(var stroke in ReplacementInput(erase,text,enter)) {
+            var k=stroke.Data.Keyboard;
+            if((k.Flags & 2)!=0) continue;
+            if(k.Key==Backspace) output=output.Substring(0,output.Length-1);
+            else if(k.Key==13) output+='\r';
+            else if((k.Flags & 4)!=0) output+=(char)k.Scan;
+            else throw new Exception("Unexpected input");
+        }
         active = target;
         return true;
     }
@@ -123,6 +133,23 @@ internal sealed partial class Keyboard
     static void RunTests()
     {
         TestSync();
+        partial=true;
+        Test("ghbdtn\r","ghbdtn",skipped:true);
+        partial=false;
+        Test("rhfcbdtq ", "красивей ");
+        Test("rhfcbdtq\r", "красивей\r");
+        Test("rhfcbdtq", "rhfcbdtq");
+        Test("rhfcbdtq\r", "rhfcbdtq\r",exception:"rhfcbdtq");
+        Test("gentitcndbtv ", "gentitcndbtv ");
+        Test("gentitcndbtv ljvjq\r", "путешествием домой\r",recovered:1);
+        Test("gentitcndbtv |ljvjq\r", "путешествием домой\r",recovered:1);
+        Test("gentitcndbtv test\r", "gentitcndbtv test\r");
+        Test("ghbdtn\r", "привет\r");
+        Test("ghbdtn \r", "привет \r");
+        Test("z yt\r", "я не\r");
+        Test("hello world\r", "hello world\r");
+        Test("https://ghbdtn\r", "https://ghbdtn\r");
+        Test("API\r\r","API\r\r");
         Test("Cegth! Ghbdtn","Супер! Привет");
         Test("Kexit ljvf ","Лучше дома ",recovered:1);
         Test("kexit now ","kexit now ",recovered:0);

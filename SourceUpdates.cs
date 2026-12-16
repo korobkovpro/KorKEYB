@@ -12,7 +12,7 @@ using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
-[assembly: AssemblyVersion("1.6.0.0")]
+[assembly: AssemblyVersion("1.6.1.0")]
 internal static class SourceUpdates
 {
     const string Api = "https://api.github.com/repos/korobkovpro/KorKEYB/releases/latest";

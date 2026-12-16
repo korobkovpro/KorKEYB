@@ -53,7 +53,7 @@ internal sealed partial class Keyboard : IDisposable
     private string pendingTranslation = "";
     private string Opening(IntPtr target)
     {
-        if (target == IntPtr.Zero || keys.Count > 5 || keys.Count == 0) return "";
+        if (target == IntPtr.Zero || keys.Count > 24 || keys.Count == 0) return "";
         string original = word.ToString();
         if (!original.All(Char.IsLetter) || original.Skip(1).Any(Char.IsUpper) ||
             Data.Blocks(original, false) || englishWords.Contains(original) &&
@@ -61,6 +61,8 @@ internal sealed partial class Keyboard : IDisposable
         string mapped = new string(keys.Select(k => Translate(k, target)).ToArray());
         if (!mapped.All(Char.IsLetter)) return "";
         if (keys.Count<=2) return PartnerWords.IsFrequent(mapped) ? mapped : "";
+        if (keys.Count>5 && (englishWords.CanStartWord(original) || Data.Words.ContainsKey(original)))
+            return "";
         return PartnerWords.Contains(mapped) ? mapped : "";
     }
     private bool CanRevisit()
@@ -301,6 +303,7 @@ internal sealed partial class Keyboard : IDisposable
         IntPtr effective=waiting ? switchingTo : layout;
         char translated;
         bool handled=ProcessText(input,focus,effective,out translated);
+        if(input.VirtualKey==0x0d) return handled;
         if(handled && lastLayout!=effective) {
             switchingFocus=focus; switchingFrom=layout; switchingTo=lastLayout;
             switchedAt=input.Time;
@@ -369,6 +372,17 @@ internal sealed partial class Keyboard : IDisposable
         if (pendingPronoun.Length != 0 && unchecked(input.Time - pronounTime) > 6000) {
             Skip("Первое слово • пауза дольше 6 секунд");
             pendingPronoun = "";
+        }
+        // Only a physical, unmodified Enter can finish a correction and submit it.
+        // The original release goes through. Never queue a deferred submit.
+        if (input.VirtualKey==0x0d) {
+            var press = new EnterPress { Key=input };
+            bool changed = !key.Shift && (input.Flags & 0x10)==0 && cleanBoundary &&
+                !convertedWord && trailing.Length==0 && word.Length!=0 &&
+                Correct(focus,layout,true,false,"",false,press);
+            ClearContext();
+            if (press.Partial) Skip("Ввод прерван • Enter остановлен");
+            return changed || press.Partial;
         }
         bool questionKey = letter == '&' && alternate == '?' && word.Length >= 5;
         if (questionKey || letter == ' ' || (Char.IsPunctuation(letter) && letter != '\'' &&
@@ -649,7 +663,7 @@ internal sealed partial class Keyboard : IDisposable
         return target == IntPtr.Zero ? null : output.ToString();
     }
 
-    private bool Correct(IntPtr focus, IntPtr layout, bool automatic, bool pendingLetter, string pendingSuffix, bool fixCase = false)
+    private bool Correct(IntPtr focus, IntPtr layout, bool automatic, bool pendingLetter, string pendingSuffix, bool fixCase = false, EnterPress enter = null)
     {
         int language = Language(layout);
         if (language != English && language != Partner)
@@ -667,7 +681,7 @@ internal sealed partial class Keyboard : IDisposable
         if (mixed) {
             string prefix = pendingPronoun + " ";
             string translated = pendingTranslation + " ";
-            if (!Replace(focus,layout,prefix.Length+original.Length,translated+original+pendingSuffix,layout))
+            if (!Replace(focus,layout,prefix.Length+original.Length,translated+original+pendingSuffix,layout,enter))
                 return Skip("Редактор не принял замену");
             undo = new Replacement { Before=prefix, After=translated, Automatic=true, Source=layout,
                 Target=layout, SourceText=original, TargetText=original,
@@ -769,7 +783,7 @@ internal sealed partial class Keyboard : IDisposable
             Skip("Первое слово • контекст не подтвердил замену");
         string before = includePronoun ? pendingPronoun + " " : "";
         string after = includePronoun ? pendingTranslation + " " : "";
-        if (!Replace(focus, layout, erase + before.Length, after + corrected + suffix, target))
+        if (!Replace(focus, layout, erase + before.Length, after + corrected + suffix, target,enter))
             return automatic ? Skip("Редактор не принял замену") : false;
 
         pendingPronoun = "";
@@ -793,20 +807,38 @@ internal sealed partial class Keyboard : IDisposable
         return true;
     }
 
-#if !REPLAY
-    private static bool Replace(IntPtr focus, IntPtr layout, int erase, string text, IntPtr target)
+    private sealed class EnterPress
     {
-        IntPtr actualFocus, actualLayout;
-        if (!GetTarget(out actualFocus, out actualLayout) || actualFocus != focus || actualLayout != layout)
-            return false;
-
+        public HookKey Key;
+        public bool Partial;
+    }
+    private static List<Input> ReplacementInput(int erase,string text,EnterPress enter)
+    {
         var input = new List<Input>();
         for (int i = 0; i < erase; i++)
             AddStroke(input, Backspace, 0, 0);
         foreach (char letter in text)
             AddStroke(input, 0, letter, 4);
 
+        if (enter!=null) {
+            // Append exactly one key-down, preserving the keypad extended bit.
+            input.Add(new Input { Data=new InputData { Keyboard=new KeyboardInput {
+                Key=0x0d, Scan=(ushort)enter.Key.Scan, Flags=enter.Key.Flags & 1u, Extra=OwnInput
+            } } });
+        }
+        return input;
+    }
+
+#if !REPLAY
+    private static bool Replace(IntPtr focus, IntPtr layout, int erase, string text, IntPtr target, EnterPress enter=null)
+    {
+        var input=ReplacementInput(erase,text,enter);
+        IntPtr actualFocus, actualLayout;
+        if (!GetTarget(out actualFocus, out actualLayout) || actualFocus != focus || actualLayout != layout ||
+            (enter!=null && (Modified() || Pressed(0x10) || IsPassword(focus))))
+            return false;
         uint sent = SendInput((uint)input.Count, input.ToArray(), Marshal.SizeOf(typeof(Input)));
+        if (enter!=null && sent>0 && sent<input.Count) enter.Partial=true;
         if (sent == input.Count && layout!=target)
             PostMessage(focus, 0x0050, IntPtr.Zero, target);
         return sent == input.Count;

@@ -70,9 +70,15 @@ internal sealed class WordModel
         int rank;
         if (target.ranks.TryGetValue(normalized, out rank))
         {
-            if (typing || firstWord)
-                return rank <= (firstWord && candidate.Length >= 5 ? 15000 : 2500) &&
-                    !prefixes.Contains(Normalize(original));
+            if (typing || firstWord) {
+                if (prefixes.Contains(Normalize(original))) return false;
+                if (rank <= (firstWord && candidate.Length >= 5 ? 15000 : 2500)) return true;
+                // Rare but exact dictionary matches need independent evidence at a boundary.
+                if (typing || !firstWord || language != "en" || candidate.Length < 7 ||
+                    !Available || NearCommonWord(original) || !original.All(Char.IsLetter)) return false;
+                double quality = target.Score(normalized);
+                return quality >= -3.35 && quality - Score(Normalize(original)) >= 1.7;
+            }
             return candidate.Length > 2 || rank <= (candidate.Length == 1 ? 500 : 1500);
         }
 
