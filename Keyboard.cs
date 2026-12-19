@@ -398,14 +398,18 @@ internal sealed partial class Keyboard : IDisposable
              !ContinuesWord(other, alternate, language == English ? PartnerWords : englishWords)))))
         {
             if (@"@:\_-".IndexOf(letter) >= 0 || (letter == 47 && currentWords.Contains(word.ToString()))) special = true;
-            if (!convertedWord && trailing.Length == 0 && word.Length != 0 && (!key.Shift || questionKey || letter=='!') &&
+            if (!convertedWord && trailing.Length == 0 && word.Length != 0 && (!key.Shift || questionKey || letter=='!' || letter=='?') &&
                 Correct(focus, layout, true, false, ((questionKey || (letter == '/' && alternate == '.')) ? alternate : letter).ToString()))
                 return true;
 
-            string candidate = (firstWord || pendingPronoun.Length!=0) && language==English &&
+            // A short non-English token after an English phrase is provisional.
+            // Do not change the English phrase or switch until the next word confirms it.
+            bool transition=knownRun>=2 && word.Length<=3 && word.Length>=1 &&
+                !englishWords.CanStartWord(word.ToString());
+            string candidate = (firstWord || transition || pendingPronoun.Length!=0) && language==English &&
                 !special && !convertedWord && trailing.Length==0 && letter==' ' &&
                 !ExcludedApp(focus) ? Opening(other) : "";
-            if(firstWord && candidate.Length!=0) {
+            if((firstWord || (transition && PartnerWords.IsFrequent(candidate))) && candidate.Length!=0) {
                 pendingPronoun=word.ToString();
                 pendingTranslation=candidate;
                 pronounTime=input.Time;
@@ -772,8 +776,12 @@ internal sealed partial class Keyboard : IDisposable
                     if (original.Length > 1 && original.All(Char.IsUpper))
                         return pendingLetter ? false : Skip("Заглавные буквы • возможная аббревиатура");
                     if (!repairCase && original.Skip(1).Any(Char.IsUpper) && original.Any(Char.IsLower)) return false;
-                    if (knownRun >= 2 && (original.Length < 4 || !targetWords.Contains(corrected)))
-                        return pendingLetter ? false : Skip("Контекст текущего языка");
+                    if (knownRun >= 2 && (original.Length < 4 || !targetWords.Contains(corrected))) {
+                        if (pendingLetter || (fromEnglish && original.Length<=3 && pendingSuffix==" " &&
+                            !sourceWords.CanStartWord(original) && targetWords.IsFrequent(Opening(target))))
+                            return false;
+                        return Skip("Контекст текущего языка");
+                    }
                     if (!pendingLetter && sourceWords.NearCommonWord(original)) {
                         if (!targetWords.Contains(corrected)) return Skip("Вероятная опечатка в текущем языке");
                         if (firstWord && fromEnglish && original.Length<=5 && pendingSuffix==" " && Opening(target)!="")
@@ -797,7 +805,9 @@ internal sealed partial class Keyboard : IDisposable
         int erase = original.Length + trailing.Length - (pendingLetter ? 1 : 0);
         string suffix = trailing + pendingSuffix;
         bool includePronoun = pinned == null && automatic && fromEnglish && !fixCase && pendingPronoun.Length != 0 &&
-            CanRevisit() && (ContextWord(corrected) || CyrillicContinuation(corrected)) && !pendingLetter;
+            !pendingLetter && CanRevisit() && (ContextWord(corrected) || CyrillicContinuation(corrected) ||
+                (corrected.Length>=7 && PartnerWords.IsFrequent(pendingTranslation) &&
+                 englishWords.Favors(original,corrected,PartnerWords,false)));
         if (automatic && pendingPronoun.Length != 0 && !includePronoun)
             Skip("Первое слово • контекст не подтвердил замену");
         string before = includePronoun ? pendingPronoun + " " : "";

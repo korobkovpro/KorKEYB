@@ -16,22 +16,34 @@ internal static class Program
     [STAThread]
     private static void Main()
     {
+        string launch=null;
         bool first;
         using (var mutex = new Mutex(true, @"Local\KorKEYB", out first))
         {
             if (!first)
                 return;
 
-            SetProcessDPIAware();
-            Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
-            using (var settings = new SettingsWindow())
-            {
-                var handle = settings.Handle;
-                Application.Run(new ApplicationContext(settings));
+            try { launch=LocalInstall.Initialize(); }
+            catch(Exception error) {
+                MessageBox.Show("Не удалось запустить KorKEYB. "+error.Message,"KorKEYB");
+                return;
+            }
+            if(launch==null) {
+                SetProcessDPIAware();
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                using (var settings = new SettingsWindow())
+                {
+                    var handle = settings.Handle;
+                    Application.Run(new ApplicationContext(settings));
+                }
+                if(Restart) launch=Application.ExecutablePath;
             }
         }
-        if (Restart) System.Diagnostics.Process.Start(Application.ExecutablePath, "--background");
+        if(launch!=null) {
+            try { LocalInstall.Start(launch); }
+            catch(Exception e) { MessageBox.Show(e.Message,"KorKEYB"); }
+        }
     }
 }
 
@@ -103,7 +115,7 @@ internal sealed class SettingsWindow : Form
             };
         }
         startup = new StartupCheck { Text = "Запускать вместе с Windows", Bounds = Box(20,158,310,32) };
-        keyboard.Data.Load(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Data"));
+        keyboard.Data.Load(Path.Combine(Personal.SharedRoot, "Data"));
         var personal = new Button { Text = "Словарь и диагностика", Bounds = Box(20,208,310,40) };
         Theme(personal, true);
         personal.Click += delegate { ShowData(); ApplySettings(); };
@@ -142,10 +154,13 @@ internal sealed class SettingsWindow : Form
         };
         layoutTimer.Start();
 
-        var initialSettings = File.Exists(settingsPath) ? settingsPath : Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "settings.ini");
+        var initialSettings = File.Exists(settingsPath) ? settingsPath : Path.Combine(Personal.SharedRoot, "settings.ini");
         string[] saved = File.Exists(initialSettings) ? File.ReadAllLines(initialSettings) : new string[0];
         russian.Checked = saved.Contains("pair=RU");
         ukrainian.Checked = !russian.Checked;
+        try { LocalInstall.MigrateStartup(RunKey,startupCommand); }
+        catch(UnauthorizedAccessException) { ShowStatus("Проверьте автозагрузку Windows."); }
+        catch(IOException) { ShowStatus("Проверьте автозагрузку Windows."); }
         using (var key = Registry.CurrentUser.OpenSubKey(RunKey))
             startup.Checked = key != null && String.Equals(key.GetValue("KorKEYB") as string, startupCommand, StringComparison.OrdinalIgnoreCase);
 

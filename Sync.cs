@@ -45,9 +45,10 @@ internal sealed partial class Personal
         using(var sha=System.Security.Cryptography.SHA256.Create())
             return BitConverter.ToString(sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(identity)),0,16).Replace("-","");
     }
+    internal static string SharedRoot=AppDomain.CurrentDomain.BaseDirectory;
     internal static string MachinePath(string name)
     {
-        string path=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"Data","Devices",DeviceId());
+        string path=Path.Combine(SharedRoot,"Data","Devices",DeviceId());
         return Path.Combine(path,name);
     }
     long Tick() { return clock=Math.Max(DateTime.UtcNow.Ticks,clock+1); }

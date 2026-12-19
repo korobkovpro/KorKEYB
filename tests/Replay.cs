@@ -133,6 +133,17 @@ internal sealed partial class Keyboard
     static void RunTests()
     {
         TestSync();
+        Test("online service lkz gjlrk.xtybz?", "online service для подключения?",recovered:1);
+        Test("online service lkz gjlrk.xtybz&", "online service для подключения?",recovered:1);
+        Test("online service lkz gjlrk.xtybz\r", "online service для подключения\r",recovered:1);
+        Test("online service lkz ljvf ", "online service для дома ",recovered:1);
+        Test("online service lkz ljvf ", "online service lkz ljvf ",cancel:true);
+        Test("online service lkz ljvf ", "online service lkz дома ",exception:"lkz");
+        Test("online service lkz test?", "online service lkz test?",recovered:0);
+        Test("online service lkz ", "online service lkz ");
+        Test("online service API docs?", "online service API docs?");
+        Test("online service is available?", "online service is available?");
+        Test("online service z yt ", "online service я не ");
         var back=ReplacementInput(1,"в",null);
         var forward=ReplacementInput(0,"в",null,true);
         var selected=ReplacementInput(0,"в",null);

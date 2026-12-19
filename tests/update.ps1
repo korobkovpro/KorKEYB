@@ -55,3 +55,26 @@ foreach ($file in $private) {
     if ([IO.File]::ReadAllText("$root/$file") -ne 'original') { throw "Personal file changed: $file" }
 }
 Write-Output "PASS $version digest, rollback, install and personal data"
+$prepare=$assembly.GetType('LocalInstall').GetMethod('Prepare',[Reflection.BindingFlags]'Static,NonPublic')
+$local=[string](Join-Path $root 'Local AppData\App').ToString()
+$cloud=[string](Join-Path $root 'OneDrive\KorKEYB').ToString()
+New-Item -ItemType Directory "$cloud\Data" | Out-Null
+Copy-Item -LiteralPath "$root\words" -Destination $cloud -Recurse
+Copy-Item -LiteralPath "$root\KorKEYB.exe" -Destination $cloud
+$installed=$prepare.Invoke($null,@($cloud,$local))
+if($installed -ne "$local\KorKEYB.exe" -or (Test-Path "$local\Data")) {throw 'Unexpected local copy'}
+if([IO.File]::ReadAllText("$local\source.path") -ne $cloud) {throw 'Incorrect origin'}
+$handle=[IO.File]::OpenRead($installed)
+try {
+    $free=[IO.File]::Open("$cloud\KorKEYB.exe",'Open','ReadWrite','None')
+    $free.Dispose()
+    if($prepare.Invoke($null,@($cloud,$local)) -ne $installed){throw 'Repeated launch'}
+} finally {$handle.Dispose()}
+$install.Invoke($null,@($local,$bytes,$digest,$version))
+if([IO.File]::ReadAllText("$local\source.path") -ne $cloud) {throw 'Lost origin on update'}
+$other=[string](Join-Path $root 'Laptop\OneDrive\KorKEYB').ToString()
+New-Item -ItemType Directory (Split-Path $other) | Out-Null
+Copy-Item -LiteralPath $cloud -Destination $other -Recurse
+$null=$prepare.Invoke($null,@($other,$local))
+if([IO.File]::ReadAllText("$local\source.path") -ne $other){throw 'Moved data directory'}
+Write-Output "PASS local startup, unlocked distribution, independent update and moved OneDrive"
