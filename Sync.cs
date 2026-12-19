@@ -151,9 +151,12 @@ internal sealed partial class Personal
     // Only the scanning worker accesses this cache. Failed reads are always retried.
     readonly Dictionary<string,Tuple<long,long,SessionData>> cache=new Dictionary<string,Tuple<long,long,SessionData>>();
     bool baselineLoaded;
+    int scans;
     Update Scan()
     {
         var u=new Update();
+        // Revalidate periodically even if OneDrive preserved both length and timestamp.
+        if(++scans%12==0) cache.Clear();
         var json=new JavaScriptSerializer {MaxJsonLength=64000000};
         try {
             string baseline=Path.Combine(syncFolder,"base.snapshot");

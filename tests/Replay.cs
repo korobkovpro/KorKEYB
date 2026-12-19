@@ -81,10 +81,13 @@ internal sealed partial class Keyboard
         string sync=Path.Combine(from,"Sync");
         foreach(string path in Directory.GetFiles(sync,"*.json",SearchOption.AllDirectories)) {
             string dest=Path.Combine(to,"Sync",path.Substring(sync.Length+1));
-            if(!File.Exists(dest) || File.GetLastWriteTimeUtc(path)>File.GetLastWriteTimeUtc(dest)) {
-                Directory.CreateDirectory(Path.GetDirectoryName(dest));
-                File.Copy(path,dest,true);
-            }
+            // Windows can give consecutive saves identical timestamps. Deliver the
+            // highest session revision, even if both replicas have the same file time.
+            var json=new System.Web.Script.Serialization.JavaScriptSerializer();
+            if(File.Exists(dest) && json.Deserialize<SessionData>(File.ReadAllText(dest)).Sequence >=
+                    json.Deserialize<SessionData>(File.ReadAllText(path)).Sequence) continue;
+            Directory.CreateDirectory(Path.GetDirectoryName(dest));
+            File.Copy(path,dest,true);
         }
     }
     static void TestSync()
