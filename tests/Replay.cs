@@ -36,6 +36,7 @@ internal sealed partial class Keyboard
     {
         char c = (char)key.VirtualKey;
         if (Language(layout) == English) return c;
+        if (c == '"') return Language(layout)==Ukrainian ? 'Є' : 'Э';
         if (c == '&') return '?';
         if (c == '?') return ',';
         int i = "qwertyuiop[]asdfghjkl;'zxcvbnm,./".IndexOf(Char.ToLowerInvariant(c));
@@ -56,7 +57,8 @@ internal sealed partial class Keyboard
             if(c=='|') { active = FindLayout(k.Partner); continue; }
             if(c=='^') { active = FindLayout(English); continue; }
             if(c=='~') { time+=6100; continue; }
-            shifted = c=='!' || Char.IsUpper(c) || c == '&' || c == '?';
+            shifted = c=='"' || c=='!' || Char.IsUpper(c) || c == '&' || c == '?';
+            if(c==0x14) {k.ProcessKey(new HookKey{VirtualKey=0x14,Time=time+=80});continue;}
             char actual = Translate(new Key { VirtualKey = c, Shift = shifted }, active);
             if (!k.ProcessKey(new HookKey { VirtualKey = c, Time = time += 80 })) output += actual;
         }
@@ -163,6 +165,10 @@ internal sealed partial class Keyboard
     {
         TestSync();
         TestLearning();
+        var quoteUndo=new Personal();
+        quoteUndo.Cancel("\"nj");
+        quoteUndo.Cancel("\"nj");
+        if(!quoteUndo.Blocks("\"nj",false)) throw new Exception("Leading quote cancellation");
         Test("test z p nj,j. ","test я з тобою ",false);
         Test("online service z p nj,j. ","online service я з тобою ",false);
         Test("test z c nj,jq ","test я с тобой ");
@@ -231,7 +237,26 @@ internal sealed partial class Keyboard
         Test("Hello! World","Hello! World");
         Test("Cegth! ","Cegth! ",exception:"Cegth");
         Test("GHbdtn ","Привет ");
-        Test("GHBDTN ","GHBDTN ");
+        Test("GHBDTN ","ПРИВЕТ ");
+        Test("GHBDTN ","GHBDTN ",cancel:true);
+        Test("GHBDTN ","GHBDTN ",exception:"GHBDTN");
+        Test("\u0014GHBDTN\u0014 ","ПРИВЕТ ");
+        Test("GHBDTN!","ПРИВЕТ!");
+        Test("GHBDTN","GHBDTN");
+        Test("HTTPS API JSON USB NVIDIA HDMI ","HTTPS API JSON USB NVIDIA HDMI ");
+        Test("ABCDEF ","ABCDEF ");
+        Test("\"nj ","Это ");
+        Test("\"nj ljv&","Это дом?");
+        Test("\"nj njxyj&","Это точно?");
+        Test("\"nj ","\"nj ",exception:"\"nj");
+        Test("\"hello world\" ","\"hello world\" ");
+        Test("ns ult ","ты где ");
+        Test("ns ult ","ns где ",exception:"ns");
+        Test("z nen ","я тут ");
+        Test("zr nb&","як ти?",false);
+        Test("zr nb&","zr nb?",false,cancel:true);
+        Test("ns records ","ns records ");
+        Test("NS DNS ","NS DNS ");
         Test("GitHub ","GitHub ");
         Test("ult z ,sk ","где я был ",recovered:2);
         Test("ult z ,sk ","ult z ,sk ",cancel:true);

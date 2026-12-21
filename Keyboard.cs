@@ -57,6 +57,7 @@ internal sealed partial class Keyboard : IDisposable
         string original = word.ToString();
         if (!original.All(Char.IsLetter) || original.Skip(1).Any(Char.IsUpper) ||
             Data.Blocks(original, false) || englishWords.Recognizes(original) &&
+            !(firstWord && original.Length==2 && original.All(Char.IsLower) && !englishWords.InTop(original,15000)) &&
             !original.Equals("vs", StringComparison.OrdinalIgnoreCase)) return "";
         string mapped = new string(keys.Select(k => Translate(k, target)).ToArray());
         if (!mapped.All(Char.IsLetter)) return "";
@@ -289,6 +290,8 @@ internal sealed partial class Keyboard : IDisposable
     private bool ProcessKey(HookKey input)
     {
         IntPtr focus, layout;
+        // A Caps Lock toggle changes case without inserting text or moving the caret.
+        if(input.VirtualKey==0x14 && !Modified()) return false;
         // Win+Space changes the layout without inserting another space.
 #if !REPLAY
         if (pendingPronoun.Length!=0 && trailing==" " && input.VirtualKey==0x20 &&
@@ -397,13 +400,15 @@ internal sealed partial class Keyboard : IDisposable
             if (press.Partial) Skip("Ввод прерван • Enter остановлен");
             return changed || press.Partial;
         }
-        bool questionKey = letter == '&' && alternate == '?' && word.Length >= 5;
-        if (questionKey || letter == ' ' || (Char.IsPunctuation(letter) && letter != '\'' &&
+        bool questionKey = letter == '&' && alternate == '?' &&
+            (word.Length >= 5 || (word.Length>=2 && pendingPronoun.Length!=0));
+        bool initialQuote=letter=='"' && Char.IsLetter(alternate) && (word.Length==0 || trailing.Length!=0);
+        if (questionKey || letter == ' ' || (!initialQuote && Char.IsPunctuation(letter) && letter != '\'' &&
             (!Char.IsLetter(alternate) || Data.ReplacementFor(word.ToString(),Partner) != null || (currentWords.Contains(word.ToString()) &&
              !ContinuesWord(other, alternate, language == English ? PartnerWords : englishWords)))))
         {
             if (@"@:\_-".IndexOf(letter) >= 0 || (letter == 47 && currentWords.Contains(word.ToString()))) special = true;
-            if (!convertedWord && trailing.Length == 0 && word.Length != 0 && (!key.Shift || questionKey || letter=='!' || letter=='?') &&
+            if (!convertedWord && trailing.Length == 0 && word.Length != 0 && (!key.Shift || questionKey || (letter==' ' && word.Length>=6 && word.ToString().All(Char.IsUpper)) || letter=='!' || letter=='?') &&
                 Correct(focus, layout, true, false, ((questionKey || (letter == '/' && alternate == '.')) ? alternate : letter).ToString()))
                 return true;
 
@@ -771,8 +776,8 @@ internal sealed partial class Keyboard : IDisposable
                     return pendingLetter ? false : Skip("После отмены нужна словарная пара");
                 bool doubled = original.Length >= 3 && Char.IsUpper(original[0]) &&
                     Char.IsUpper(original[1]) && original.Skip(2).All(Char.IsLower);
-                // A leading apostrophe can be a Cyrillic letter on the destination layout.
-                bool leadingLetter = original.Length == 3 && original[0] == (char)39 &&
+                // The same physical key types an apostrophe or quote in EN and э/Э or є/Є in Cyrillic.
+                bool leadingLetter = original.Length == 3 && (original[0] == (char)39 || original[0] == (char)34) &&
                     original.Skip(1).All(Char.IsLower) && corrected.All(Char.IsLetter);
                 bool shortStart = !pendingLetter && (firstWord || afterQuestion || leadingLetter) && fromEnglish &&
                     original.Length == 3 && Char.IsLower(original[2]) &&
@@ -785,8 +790,16 @@ internal sealed partial class Keyboard : IDisposable
                     !sourceWords.Contains(original) && targetWords.Contains(corrected);
                 if (fixCase || repairCase || (shortStart && doubled))
                     corrected = corrected[0] + corrected.Substring(1).ToLowerInvariant();
-                if (!fixCase && !shortStart) {
-                    if (original.Length > 1 && original.All(Char.IsUpper))
+                // Two short, common translations can outweigh a rare source token at a boundary.
+                bool shortPair = !pendingLetter && fromEnglish && CanRevisit() &&
+                    pendingTranslation.Length<=2 && targetWords.IsFrequent(pendingTranslation) &&
+                    original.Length>=2 && original.Length<=3 && original.All(Char.IsLower) &&
+                    !sourceWords.InTop(original,15000) && targetWords.InTop(corrected,200) &&
+                    (corrected.Length>2 || targetWords.IsFrequent(corrected));
+                if (!fixCase && !shortStart && !shortPair) {
+                    if (original.Length > 1 && original.All(Char.IsUpper) &&
+                        (pendingLetter || !fromEnglish || original.Length<6 || !targetWords.InTop(corrected,15000) ||
+                         !sourceWords.StrongerThan(original,corrected,targetWords,1.0)))
                         return pendingLetter ? false : Skip("Заглавные буквы • возможная аббревиатура");
                     if (!repairCase && original.Skip(1).Any(Char.IsUpper) && original.Any(Char.IsLower)) return false;
                     if (knownRun >= 2 && (original.Length < 4 || !(pendingLetter ? targetWords.Contains(corrected) : targetWords.Recognizes(corrected)))) {

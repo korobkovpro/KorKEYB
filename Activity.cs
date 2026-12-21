@@ -124,7 +124,10 @@ internal sealed partial class Personal
         }
         Undone++; Day(entry == null ? DayKey(DateTime.Now) : entry.Day).Undone++;
         Changed();
-        if (!SafeWord(original)) return;
+        // Older replicas reject a double quote in History. Keep the exact cancel key
+        // in the existing cancellation log without expanding the history format.
+        if (!SafeWord(original) && !(original!=null && original.Length==3 &&
+            original[0]=='"' && original.Skip(1).All(Char.IsLetter))) return;
         LearnCancel(original);
     }
     private void LearnCancel(string original)

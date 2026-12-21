@@ -87,10 +87,14 @@ internal sealed class WordModel
             target.Plausible(candidate) && target.Score(candidate)-Score(original)>=margin;
     }
 
-    public bool IsFrequent(string text)
+    public bool InTop(string text,int limit)
     {
         int rank;
-        return ranks.TryGetValue(Normalize(text), out rank) && rank <= 100;
+        return ranks.TryGetValue(Normalize(text),out rank) && rank<=limit;
+    }
+    public bool IsFrequent(string text)
+    {
+        return InTop(text,100);
     }
 
     public bool CanStartWord(string text)
