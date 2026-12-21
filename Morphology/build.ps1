@@ -1,4 +1,5 @@
 $ErrorActionPreference='Stop'
+$ProgressPreference='SilentlyContinue'
 $root=Split-Path $PSScriptRoot
 $cache=Join-Path $root 'obj'
 [void][IO.Directory]::CreateDirectory($cache)

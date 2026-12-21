@@ -163,6 +163,14 @@ internal sealed partial class Keyboard
     {
         TestSync();
         TestLearning();
+        Test("test z p nj,j. ","test я з тобою ",false);
+        Test("online service z p nj,j. ","online service я з тобою ",false);
+        Test("test z c nj,jq ","test я с тобой ");
+        Test("online service z c nj,jq ","online service я с тобой ");
+        Test("test a ghbdtn ","test a привет ");
+        Test("test I ghbdtn ","test I привет ");
+        Test("z p nj,j. ","я з тобою ",false);
+        Test("[jxe ","хочу ");
         Test("Brjyrf ", "Иконка ");
         Test("ult z d |ljvt ", "где я в доме ",recovered:3);
         Test("ult z d |ljvt ", "ult z d доме ",cancel:true);

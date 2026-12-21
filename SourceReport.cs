@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Net.Http;
 using System.Security.Cryptography;
@@ -21,8 +22,11 @@ internal sealed class SourceReport : Form
 
     static string Blob(string lang)
     {
-        var path=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"words",lang+".txt");
-        byte[] data=File.ReadAllBytes(path);
+        var path=Path.Combine(Path.GetDirectoryName(typeof(SourceReport).Assembly.Location),"words",lang+".txt");
+        return Blob(File.ReadAllBytes(path));
+    }
+    static string Blob(byte[] data)
+    {
         byte[] head=Encoding.ASCII.GetBytes("blob "+data.Length.ToString(System.Globalization.CultureInfo.InvariantCulture)+"\0");
         using(var sha=SHA1.Create()) {
             sha.TransformBlock(head,0,head.Length,head,0);
@@ -60,6 +64,11 @@ internal sealed class SourceReport : Form
                 row.Remote=Extract(await response.Content.ReadAsStringAsync().ConfigureAwait(false),
                     path.EndsWith("/latest") ? "tag_name" : "sha");
             }
+            if(lang!=null && row.Local.Length!=40) {
+                row.Failed=true;
+                row.Status=row.Local;
+                return row;
+            }
             row.Changed=row.Local!=row.Remote;
             row.Status=row.Changed ? "Есть изменения" : "Совпадает";
         } catch(Exception e) {
@@ -68,22 +77,66 @@ internal sealed class SourceReport : Form
         }
         return row;
     }
-    internal static Task<Row[]> Sources(HttpClient c)
+    static async Task<Row[]> Expanded(HttpClient client,string folder,string locale,string label)
+    {
+        var rows=new[]{new Row(label+" · слова","—"),new Row(label+" · правила","—")};
+        string[] files={locale+".dic",locale+".aff"};
+        try {
+            // One directory request covers both files, including dictionaries larger than 1 MB.
+            using(var response=await client.GetAsync("https://api.github.com/repos/LibreOffice/dictionaries/contents/"+folder).ConfigureAwait(false)) {
+                if(!response.IsSuccessStatusCode) {
+                    foreach(var r in rows) {r.Failed=true; r.Status="Ошибка HTTP "+(int)response.StatusCode;}
+                    return rows;
+                }
+                var json=new JavaScriptSerializer();
+                var list=(object[])json.DeserializeObject(await response.Content.ReadAsStringAsync().ConfigureAwait(false));
+                using(var stream=typeof(SourceReport).Assembly.GetManifestResourceStream("lexicon.zip"))
+                using(var archive=new ZipArchive(stream,ZipArchiveMode.Read)) {
+                    for(int i=0;i<2;i++) {
+                        var row=rows[i];
+                        try {
+                            using(var input=archive.GetEntry(files[i]).Open())
+                            using(var buffer=new MemoryStream()) {
+                                input.CopyTo(buffer);
+                                row.Local=Blob(buffer.ToArray());
+                            }
+                            var match=list.OfType<Dictionary<string,object>>().Single(x=>x.ContainsKey("name") && (string)x["name"]==files[i]);
+                            row.Remote=Extract(json.Serialize(match),"sha");
+                            row.Changed=row.Local!=row.Remote;
+                            row.Status=row.Changed?"Есть изменения":"Совпадает";
+                        } catch(Exception) { row.Failed=true; row.Status="Нет данных"; }
+                    }
+                }
+            }
+        } catch(Exception e) {
+            foreach(var r in rows) {r.Failed=true; r.Status=e is TaskCanceledException?"Нет ответа":"Нет данных";}
+        }
+        return rows;
+    }
+
+    internal static async Task<Row[]> Sources(HttpClient c)
     {
         var tasks=new List<Task<Row>>();
         foreach(string lang in new[]{"en","ru","uk"})
             tasks.Add(Compare(c,"Словарь "+(lang=="uk"?"UA":lang.ToUpperInvariant()),"—",
                 "hermitdave/FrequencyWords/contents/content/2018/"+lang+"/"+lang+"_50k.txt",lang));
         tasks.Add(Compare(c,"Hunspell","7.0.1","aarondandy/WeCantSpell.Hunspell/releases/latest"));
-        tasks.Add(Compare(c,"FlaUI","v5.0.0","FlaUI/FlaUI/releases/latest"));
         tasks.Add(Compare(c,"OopsLayout","b3c97ed4b1d2a21b0fe48363e5cc45aa87016a3b","MnimiMi/OopsLayout/commits?per_page=1"));
-        tasks.Add(Compare(c,"Switcher3way","2d588132f0822c2c32984eaac2a1220ebf51faab","WhisKeySwitch/Switcher3way/commits?per_page=1"));
-        tasks.Add(Compare(c,"LibreOffice","79195b017e6d70151337856c59e7d13d311d6630","LibreOffice/dictionaries/commits?per_page=1"));
-        return Task.WhenAll(tasks);
+        tasks.Add(Compare(c,"Switcher3way","b74e03b27c69e3b6c784d96d4de7a886f5d1ce3b","WhisKeySwitch/Switcher3way/commits?per_page=1"));
+        tasks.Add(Compare(c,"FlaUI","v5.0.0","FlaUI/FlaUI/releases/latest"));
+        var expanded=Task.WhenAll(Expanded(c,"en","en_US","EN"),Expanded(c,"ru_RU","ru_RU","RU"),Expanded(c,"uk_UA","uk_UA","UA"));
+        var results=await Task.WhenAll(tasks).ConfigureAwait(false);
+        return results.Take(3).Concat((await expanded.ConfigureAwait(false)).SelectMany(x=>x)).Concat(results.Skip(3)).ToArray();
     }
 
     readonly float scale;
-    readonly Label[,] cells=new Label[9,4];
+    static readonly string[] names={"KorKEYB","Словарь EN","Словарь RU","Словарь UA",
+        "EN · слова","EN · правила","RU · слова","RU · правила","UA · слова","UA · правила","Hunspell","OopsLayout","Switcher3way","FlaUI"};
+    static readonly Dictionary<int,string> groups=new Dictionary<int,string> {
+        {0,"Программа"},{1,"Частотные словари · FrequencyWords"},
+        {4,"Расширенные словари · LibreOffice и Hunspell"},{11,"Источники для изучения"}
+    };
+    readonly Label[,] cells=new Label[names.Length,4];
     readonly Label stamp;
     readonly Button copy,done;
     readonly Color muted=Color.FromArgb(187,198,213), accent=Color.FromArgb(151,204,255);
@@ -102,7 +155,7 @@ internal sealed class SourceReport : Form
     }
     Button MakeButton(string text,int x,int w,bool primary)
     {
-        var b=new Button {Text=text,Bounds=new Rectangle(U(x),U(526),U(w),U(40)),FlatStyle=FlatStyle.Flat,
+        var b=new Button {Text=text,Bounds=new Rectangle(U(x),U(600),U(w),U(40)),FlatStyle=FlatStyle.Flat,
             BackColor=primary?accent:Color.FromArgb(52,59,71),ForeColor=primary?BackColor:ForeColor};
         b.FlatAppearance.BorderSize=0; Controls.Add(b);return b;
     }
@@ -110,28 +163,34 @@ internal sealed class SourceReport : Form
     {
         var screen=Screen.FromPoint(Cursor.Position).WorkingArea;
         using(var g=Graphics.FromHwnd(IntPtr.Zero))
-            scale=Math.Min(g.DpiX/96f,Math.Min((screen.Width-24)/692f,(screen.Height-62)/588f));
+            scale=Math.Min(g.DpiX/96f,Math.Min((screen.Width-24)/692f,(screen.Height-62)/658f));
         Text="KorKEYB · Обновления"; AutoScaleMode=AutoScaleMode.None;
         FormBorderStyle=FormBorderStyle.FixedDialog; StartPosition=FormStartPosition.CenterScreen;
-        MaximizeBox=MinimizeBox=false; ClientSize=new Size(U(692),U(588));
+        MaximizeBox=MinimizeBox=false; ClientSize=new Size(U(692),U(658));
         BackColor=Color.FromArgb(31,34,40); ForeColor=Color.WhiteSmoke;
         Font=new Font("Segoe UI",14*scale,GraphicsUnit.Pixel);
-        TextAt("Проверка обновлений",24,14,370,36,21,ForeColor,true);
-        stamp=TextAt("Запрашиваем данные GitHub…",385,15,283,34,13,muted);
+        TextAt("Проверка обновлений",24,8,370,36,21,ForeColor,true);
+        stamp=TextAt("Запрашиваем данные GitHub…",385,9,283,34,13,muted);
         stamp.TextAlign=ContentAlignment.MiddleRight;
         int[] x={24,215,349,483,668};
-        string[] titles={"Компонент","Сейчас¹","GitHub","Результат"};
+        string[] titles={"Компонент","В сборке¹","GitHub","Результат"};
         for(int col=0;col<4;col++) {
             int w=x[col+1]-x[col];
-            TextAt("   "+titles[col],x[col],65,w,34,13,muted,true).BackColor=Color.FromArgb(53,60,72);
-            for(int i=0;i<9;i++) {
-                var cell=TextAt("",x[col],99+i*39,w,39,14,ForeColor,col==0);
+            TextAt("   "+titles[col],x[col],50,w,28,13,muted,true).BackColor=Color.FromArgb(53,60,72);
+            int y=78;
+            for(int i=0;i<names.Length;i++) {
+                if(groups.ContainsKey(i)) {
+                    if(col==0) TextAt("   "+groups[i],24,y,644,29,14,accent,true).BackColor=Color.FromArgb(36,56,77);
+                    y+=29;
+                }
+                var cell=TextAt("",x[col],y,w,26,14,ForeColor,col==0);
                 cell.Padding=new Padding(U(10),0,U(4),0);
-                cell.BackColor=i==0?Color.FromArgb(36,65,94):i%2==0?Color.FromArgb(42,48,58):Color.FromArgb(38,43,52);
+                cell.BackColor=i%2==0?Color.FromArgb(42,48,58):Color.FromArgb(38,43,52);
                 cells[i,col]=cell;
+                y+=26;
             }
         }
-        TextAt("¹ Для словарей сравниваем локальные файлы, для библиотек и проектов — проверенные версии.\nИзменения источников требуют анализа. Автоматической установки нет.",24,458,644,56,13,muted);
+        TextAt("¹ Для источников указаны изученные версии. Обновить здесь можно только KorKEYB.",24,560,644,34,13,muted);
         copy=MakeButton("Копировать отчёт",24,198,false);
         copy.Enabled=false;
         copy.Click+=delegate {
@@ -142,8 +201,7 @@ internal sealed class SourceReport : Form
         done.DialogResult=DialogResult.Cancel;
         KeyPreview=true;
         KeyDown+=delegate(object sender,KeyEventArgs e){if(e.KeyCode==Keys.Escape)Close();};
-        string[] names={"KorKEYB","Словарь EN","Словарь RU","Словарь UA","Hunspell","FlaUI","OopsLayout","Switcher3way","LibreOffice"};
-        for(int i=0;i<9;i++) Display(i,new Row(names[i],"—"));
+        for(int i=0;i<names.Length;i++) Display(i,new Row(names[i],"—"));
         Shown+=async delegate {
             using(var client=SourceUpdates.CreateClient()) {
                 client.Timeout=TimeSpan.FromSeconds(18);
@@ -188,6 +246,7 @@ internal sealed class SourceReport : Form
         var text=new StringBuilder("KorKEYB · "+stamp.Text+"\r\n");
         int index=0;
         foreach(var row in new[]{app}.Concat(rows)) {
+            if(groups.ContainsKey(index)) text.AppendLine().AppendLine(groups[index]);
             Display(index++,row);
             text.AppendLine(row.Name+"  |  "+row.Local+"  →  "+row.Remote+"  |  "+row.Status);
         }
