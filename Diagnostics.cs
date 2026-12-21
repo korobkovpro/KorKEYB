@@ -22,7 +22,7 @@ internal sealed class Diagnostics : Form
     DataGridView reasons;
     DataGridView history, words;
     TextBox search;
-    readonly Button[] filters = new Button[5];
+    readonly Button[] filters = new Button[6];
     int filterIndex;
     Button editRule, confirmRule, blockRule, deleteRule;
     Label matched, contextStats;
@@ -251,8 +251,8 @@ internal sealed class Diagnostics : Form
     void BuildDictionary()
     {
         var p=pages[2];
-        string[] names={"Все","Автоматические","Ручные","Исключения","На обучении"};
-        int[] widths={78,185,117,157,159};
+        string[] names={"Все","Автоматические","Ручные","Исключения","На обучении","Выучено"};
+        int[] widths={56,161,92,132,134,113};
         int x=0;
         for(int i=0;i<names.Length;i++) {
             int n=i;
@@ -375,11 +375,11 @@ internal sealed class Diagnostics : Form
             bool blocked=kind>=2;
             string source=kind==3 || r.User ? "Вручную" : kind==2 ? "Выучено" :
                 r.Manual>0 ? (r.Auto>0 ? "Оба способа" : "Вручную") : "Авто";
-            string state=blocked ? "Исключение" : r.Confirmed ? "Закреплено" : kind==1 ? "Отмена 1 из 2" : "На обучении";
+            string state=blocked ? "Исключение" : r.Confirmed ? "Закреплено" : r.Learned ? "Выучено" : r.Evidence==1 ? "Ручное 1 из 2" : kind==1 ? "Отмена 1 из 2" : "На обучении";
             int i=words.Rows.Add(key,blocked ? "Не изменять" : result.Length>0 ? result : "—",source,state,
                 blocked ? r.Hits : r.Auto+r.Manual,n);
             var row=words.Rows[i];
-            row.Cells[3].Style.ForeColor=blocked ? Color.Wheat : r.Confirmed ? Color.FromArgb(126,205,179) : accent;
+            row.Cells[3].Style.ForeColor=blocked ? Color.Wheat : (r.Confirmed || r.Learned) ? Color.FromArgb(126,205,179) : accent;
             row.Cells[4].ToolTipText=blocked ? "Срабатывания исключения" : "Авто: "+r.Auto+"   Вручную: "+r.Manual;
         }
         if(filterIndex==0 || filterIndex==2 || filterIndex==3)

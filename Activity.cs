@@ -14,6 +14,8 @@ internal sealed class Correction
     public string Time, Original, Result;
     public long Stamp;
     public bool Automatic, Undone;
+    [ScriptIgnore] public int Pair;
+    [ScriptIgnore] public Change Signal;
     [ScriptIgnore]
     public string Day { get { return Time.Substring(0, 10); } }
 }
@@ -92,11 +94,23 @@ internal sealed partial class Personal
         entry.Stamp = Tick();
         entry.Original = original; entry.Result = result;
         Log("observe", original, result, entry.Automatic, entry.Undone);
+        entry.Signal=local.Changes[local.Changes.Count-1];
+        entry.Signal.Pair=entry.Pair;
         local.History.Insert(0, entry);
         if (local.History.Count > HistoryLimit) local.History.RemoveAt(HistoryLimit);
         Observe(entry);
         History.Insert(0, entry);
         if (History.Count > HistoryLimit) History.RemoveRange(HistoryLimit, History.Count - HistoryLimit);
+        Changed();
+    }
+    public void UndoManual(Correction entry)
+    {
+        entry.Undone=true;
+        if(entry.Signal!=null) {
+            entry.Signal.Undone=true;
+            if(Dirty) Capture();
+            Rebuild();
+        }
         Changed();
     }
     public void ClearHistory() { HistoryGeneration++; local.Clear = Tick(); local.History.Clear(); History.Clear(); Changed(); Save(); }
@@ -122,12 +136,12 @@ internal sealed partial class Personal
         int kind;
         Words.TryGetValue(original, out kind);
         if (kind < 3) Words[original] = Math.Min(count, 2);
-        if (count>=2 && Rules.ContainsKey(original)) { Rules[original].Confirmed=false; if(!applying) IndexRules(); }
+        if (Rules.ContainsKey(original)) { Rules[original].Evidence=0; if(count>=2) Rules[original].Confirmed=false; if(!applying) IndexRules(); }
     }
     public void Exclude(string word)
     {
         Log("exclude",word);
-        if(Rules.ContainsKey(word)) { Rules[word].Confirmed=false; if(!applying) IndexRules(); }
+        if(Rules.ContainsKey(word)) { Rules[word].Evidence=0; Rules[word].Confirmed=false; if(!applying) IndexRules(); }
         Words[word] = 3;
         Changed(); Save();
     }
@@ -146,6 +160,8 @@ internal sealed class Rule
 {
     public string Result;
     public bool Confirmed, User;
+    public int Pair, Evidence;
+    [ScriptIgnore] public bool Learned { get { return !Confirmed && Pair!=0 && Evidence>=2; } }
     public long Auto, Manual, Hits;
 }
 
@@ -157,14 +173,14 @@ internal sealed partial class Personal
     void IndexRules()
     {
         prefixes.Clear();
-        foreach (var item in Rules.Where(x=>x.Value.Confirmed))
+        foreach (var item in Rules.Where(x=>x.Value.Confirmed || x.Value.Learned))
             for(int i=1;i<=item.Key.Length;i++) prefixes.Add(item.Key.Substring(0,i));
     }
     public bool WaitForBoundary(string text) { return prefixes.Contains(text); }
-    public string ReplacementFor(string text)
+    public string ReplacementFor(string text,int pair=0)
     {
         Rule r;
-        return Rules.TryGetValue(text,out r) && r.Confirmed && !Blocks(text,false) ? r.Result : null;
+        return Rules.TryGetValue(text,out r) && (r.Confirmed || (r.Learned && pair==r.Pair)) && !Blocks(text,false) ? r.Result : null;
     }
     void LoadRules()
     {
@@ -193,7 +209,13 @@ internal sealed partial class Personal
     {
         var r=GetRule(entry.Original);
         if(!r.Confirmed && (String.IsNullOrEmpty(r.Result) || !entry.Undone)) {
-            if(r.Result!=entry.Result) { r.Auto=0; r.Manual=0; }
+            if(r.Result!=entry.Result) { r.Auto=0; r.Manual=0; r.Evidence=0; }
+            if(!entry.Automatic && !entry.Undone && entry.Pair!=0 && !Words.ContainsKey(entry.Original)) {
+                if(r.Pair!=entry.Pair) r.Evidence=0;
+                r.Pair=entry.Pair;
+                r.Evidence=Math.Min(2,r.Evidence+1);
+                if(!applying && r.Learned) IndexRules();
+            }
             r.Result=entry.Result;
         }
         if(r.Result==entry.Result) {
@@ -206,7 +228,7 @@ internal sealed partial class Personal
         Log("confirm",key,result,edited);
         var r=GetRule(key);
         if(r.Result!=result) { r.Auto=0; r.Manual=0; }
-        r.Result=result; r.Confirmed=true; r.User|=edited;
+        r.Result=result; r.Evidence=0; r.Confirmed=true; r.User|=edited;
         Words.Remove(key); Cancellations.Remove(key);
         if(!applying) IndexRules(); Changed(); Save();
     }
@@ -218,7 +240,8 @@ internal sealed partial class Personal
             case 1: return (r!=null && r.Auto>0) || state==2;
             case 2: return (r!=null && (r.Manual>0 || r.User)) || state==3;
             case 3: return state>=2;
-            case 4: return state<2 && (r==null || !r.Confirmed);
+            case 5: return r!=null && r.Learned;
+            case 4: return state<2 && (r==null || (!r.Confirmed && !r.Learned));
             default: return true;
         }
     }

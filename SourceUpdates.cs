@@ -12,7 +12,7 @@ using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
-[assembly: AssemblyVersion("1.7.0.0")]
+[assembly: AssemblyVersion("2.0.0.0")]
 internal static class SourceUpdates
 {
     const string Api = "https://api.github.com/repos/korobkovpro/KorKEYB/releases/latest";
@@ -20,7 +20,7 @@ internal static class SourceUpdates
     static readonly string Root = AppDomain.CurrentDomain.BaseDirectory;
     internal static readonly Version Current = Assembly.GetExecutingAssembly().GetName().Version;
     public static string Number { get { return Current.ToString(3); } }
-    public const string ReleaseDate = "19.12.2026";
+    public const string ReleaseDate = "21.12.2026";
     static bool busy;
 
     internal static HttpClient CreateClient()

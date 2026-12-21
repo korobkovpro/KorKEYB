@@ -47,6 +47,46 @@ internal sealed class WordModel
         return ranks.ContainsKey(Normalize(word));
     }
 
+    private volatile Func<string,bool> spelling;
+    private int loading;
+    internal volatile bool Failed=false;
+    internal bool Ready { get { return spelling!=null; } }
+    public void Warm()
+    {
+        if(System.Threading.Interlocked.Exchange(ref loading,1)!=0) return;
+#if REPLAY
+        spelling=Lexicon.Load(language);
+#else
+        System.Threading.ThreadPool.QueueUserWorkItem(delegate {
+            try { spelling=Lexicon.Load(language); }
+            catch(Exception) { Failed=true; }
+        });
+#endif
+    }
+
+    // Only consult Hunspell for complete tokens. The hot prefix path uses ranks.
+    internal bool Recognizes(string text)
+    {
+        if(Contains(text)) return true;
+        var check=spelling;
+        if(check==null || text.Length<4 || text.Length>32) return false;
+        string value=Normalize(text).ToLowerInvariant();
+        if(!value.All(c=>InAlphabet(c,language) || c=='\'')) return false;
+        return check(value) || (text!=value && check(text));
+    }
+
+    internal bool Plausible(string text)
+    {
+        string s=Normalize(text).ToLowerInvariant();
+        return s.Length>=5 && s.Length<=24 && s.All(c=>InAlphabet(c,language)) && Score(s)>=-3.25;
+    }
+
+    internal bool StrongerThan(string original,string candidate,WordModel target,double margin)
+    {
+        return Available && target.Available && !Recognizes(original) && !CanStartWord(original) &&
+            target.Plausible(candidate) && target.Score(candidate)-Score(original)>=margin;
+    }
+
     public bool IsFrequent(string text)
     {
         int rank;
@@ -60,12 +100,13 @@ internal sealed class WordModel
 
     public bool Favors(string original, string candidate, WordModel target, bool typing, bool firstWord = false)
     {
-        // At the start of input, wait for a delimiter and require a common dictionary match.
+        // At the start of input, wait for a delimiter and require stronger evidence.
         if (firstWord && (typing || candidate.Length < 4))
             return false;
         if (candidate.Length < (typing ? 5 : 1) || Contains(original))
             return false;
 
+        if (!typing && Recognizes(original)) return false;
         string normalized = Normalize(candidate);
         int rank;
         if (target.ranks.TryGetValue(normalized, out rank))
@@ -74,14 +115,18 @@ internal sealed class WordModel
                 if (prefixes.Contains(Normalize(original))) return false;
                 if (rank <= (firstWord && candidate.Length >= 5 ? 15000 : 2500)) return true;
                 // Rare but exact dictionary matches need independent evidence at a boundary.
-                if (typing || !firstWord || language != "en" || candidate.Length < 7 ||
-                    !Available || NearCommonWord(original) || !original.All(Char.IsLetter)) return false;
+                if (typing || !firstWord || candidate.Length < 5 ||
+                    !Available || NearCommonWord(original)) return false;
                 double quality = target.Score(normalized);
                 return quality >= -3.35 && quality - Score(Normalize(original)) >= 1.7;
             }
             return candidate.Length > 2 || rank <= (candidate.Length == 1 ? 500 : 1500);
         }
 
+        if (!typing && candidate.Length>=4 && !CanStartWord(original) && target.Recognizes(candidate) &&
+            !NearCommonWord(original) && target.Score(candidate)-Score(original)>=0.9) return true;
+        if(firstWord && !typing && candidate.Length>=6 && !NearCommonWord(original) &&
+            StrongerThan(original,candidate,target,2.45)) return true;
         if (firstWord || typing || candidate.Length < 5 || !Available || !target.Available ||
             !normalized.All(letter => InAlphabet(letter, target.language) || letter == '\''))
             return false;

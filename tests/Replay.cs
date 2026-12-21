@@ -60,6 +60,7 @@ internal sealed partial class Keyboard
             char actual = Translate(new Key { VirtualKey = c, Shift = shifted }, active);
             if (!k.ProcessKey(new HookKey { VirtualKey = c, Time = time += 80 })) output += actual;
         }
+        if(expected==null) return;
         if (cancel) {
             k.ManualTrackedCorrection();
             if (k.Data.History.Count != 1 || !k.Data.History[0].Undone || k.Data.Undone != 1)
@@ -133,9 +134,47 @@ internal sealed partial class Keyboard
         Console.WriteLine("PASS two replicas: offline edits, deletion, learning, counters, partial files, recovery");
     }
 
+    static void TestLearning()
+    {
+        string root=Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString());
+        string a=Path.Combine(root,"A","Data"), b=Path.Combine(root,"B","Data");
+        var k=new Keyboard(); k.Configure(true); k.Data.Load(a,"A");
+        string key="Test", result="Еуые";
+        k.Track(IntPtr.Zero,false,key,result);
+        if(k.Data.ReplacementFor(key,k.Partner)!=null)throw new Exception("Premature learning");
+        var reversed=k.Track(IntPtr.Zero,false,key,result);
+        k.Data.UndoManual(reversed);
+        if(k.Data.ReplacementFor(key,k.Partner)!=null)throw new Exception("Manual reversal");
+        k.Track(IntPtr.Zero,false,key,result);
+        k.Data.Save();
+        Replicate(a,b);
+        var peer=new Personal(); peer.Load(b,"B");
+        if(peer.ReplacementFor(key,k.Partner)!=result || peer.ReplacementFor(key,Ukrainian)!=null ||
+            peer.ReplacementFor("test",k.Partner)!=null || !peer.Matches(key,5) || peer.Matches(key,4))
+            throw new Exception("Learned rule synchronization");
+        peer.Cancel(key);
+        if(peer.ReplacementFor(key,k.Partner)!=null)throw new Exception("Learned rule cancellation");
+        k.Data.Exclude(key);
+        if(k.Data.ReplacementFor(key,k.Partner)!=null)throw new Exception("Exclusion");
+        k.Data.Forget(key,false);
+        if(k.Data.Rules.ContainsKey(key))throw new Exception("Forget learned rule");
+    }
     static void RunTests()
     {
         TestSync();
+        TestLearning();
+        Test("Brjyrf ", "Иконка ");
+        Test("ult z d |ljvt ", "где я в доме ",recovered:3);
+        Test("ult z d |ljvt ", "ult z d доме ",cancel:true);
+        Test(KeysFor("микродомики",true)+" ","микродомики ");
+        if(russianWords.Recognizes("микродомики")) throw new Exception("Expected unknown test word");
+        ukrainianWords.Warm();
+        if(!russianWords.Recognizes("клавиатурами") || !ukrainianWords.Recognizes("налаштовується") ||
+           !englishWords.Recognizes("configuring")) throw new Exception("Missing inflection");
+        Test("Brjyrf yt dblyf ", "Иконка не видна ");
+        Test("Brjyrf ", "Brjyrf ",exception:"Brjyrf");
+        Test("Brjyrf ", "Brjyrf ",cancel:true);
+        Test("GitHub Figma VS Code ", "GitHub Figma VS Code ");
         Test("online service lkz gjlrk.xtybz?", "online service для подключения?",recovered:1);
         Test("online service lkz gjlrk.xtybz&", "online service для подключения?",recovered:1);
         Test("online service lkz gjlrk.xtybz\r", "online service для подключения\r",recovered:1);
@@ -320,6 +359,7 @@ internal sealed partial class Keyboard
         laptop.Forget("Vyt",false);
         var check=new Personal();check.Load(dir+"-moved","laptop");
         if(check.Words.ContainsKey("Vyt") || check.Rules.ContainsKey("Vyt"))throw new Exception("Deletion");
+        Corpus();
         Console.WriteLine("PASS " + passed + " layout cases and learning");
     }
 }

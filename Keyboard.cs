@@ -17,9 +17,9 @@ internal sealed partial class Keyboard : IDisposable
     private const int RussianLanguage = 0x19;
     private const int Backspace = 0x08;
 
-    private readonly WordModel englishWords = new WordModel("en");
-    private readonly WordModel russianWords = new WordModel("ru");
-    private readonly WordModel ukrainianWords = new WordModel("uk");
+    private static readonly WordModel englishWords = new WordModel("en");
+    private static readonly WordModel russianWords = new WordModel("ru");
+    private static readonly WordModel ukrainianWords = new WordModel("uk");
     private readonly StringBuilder word = new StringBuilder();
     private readonly List<Key> keys = new List<Key>();
     private readonly HookProc keyCallback;
@@ -49,27 +49,28 @@ internal sealed partial class Keyboard : IDisposable
     }
     [DllImport("user32.dll", EntryPoint="GetWindowThreadProcessId")]
     private static extern uint WindowProcess(IntPtr window, out uint pid);
-    // Keep at most two unresolved words, only across single spaces in the same field.
+    // Keep at most three unresolved words, only across single spaces in the same field.
     private string pendingTranslation = "";
     private string Opening(IntPtr target)
     {
         if (target == IntPtr.Zero || keys.Count > 24 || keys.Count == 0) return "";
         string original = word.ToString();
         if (!original.All(Char.IsLetter) || original.Skip(1).Any(Char.IsUpper) ||
-            Data.Blocks(original, false) || englishWords.Contains(original) &&
+            Data.Blocks(original, false) || englishWords.Recognizes(original) &&
             !original.Equals("vs", StringComparison.OrdinalIgnoreCase)) return "";
         string mapped = new string(keys.Select(k => Translate(k, target)).ToArray());
         if (!mapped.All(Char.IsLetter)) return "";
         if (keys.Count<=2) return PartnerWords.IsFrequent(mapped) ? mapped : "";
         if (keys.Count>5 && (englishWords.CanStartWord(original) || Data.Words.ContainsKey(original)))
             return "";
-        return PartnerWords.Contains(mapped) ? mapped : "";
+        return PartnerWords.Recognizes(mapped) ||
+            englishWords.StrongerThan(original,mapped,PartnerWords,1.35) ? mapped : "";
     }
     private bool CanRevisit()
     {
         if(pendingPronoun.Length==0) return false;
         foreach(string part in pendingPronoun.Split(' '))
-            if(Data.Blocks(part,false) || Data.ReplacementFor(part)!=null) return false;
+            if(Data.Blocks(part,false) || Data.ReplacementFor(part,Partner)!=null) return false;
         return true;
     }
     private string TrackedWord(string prefix,string fallback)
@@ -80,7 +81,7 @@ internal sealed partial class Keyboard : IDisposable
     private uint pronounTime;
     private bool ContextWord(string text)
     {
-        return text.Length >= 3 ? PartnerWords.Contains(text) :
+        return text.Length >= 3 ? PartnerWords.Recognizes(text) :
             text.Length == 2 && PartnerWords.IsFrequent(text);
     }
     private bool CyrillicContinuation(string text)
@@ -124,6 +125,8 @@ internal sealed partial class Keyboard : IDisposable
                 return "Добавьте обе раскладки выбранной пары в настройках Windows.";
             if (keyHook == IntPtr.Zero || mouseHook == IntPtr.Zero)
                 return "Не удалось подключить обработку клавиатуры.";
+            if (englishWords.Failed || PartnerWords.Failed)
+                return "Hunspell недоступен. Работают частотные словари.";
             if (!englishWords.Available || !PartnerWords.Available)
                 return "Для автоисправления нужны словари в папке words.";
             return "";
@@ -151,6 +154,8 @@ internal sealed partial class Keyboard : IDisposable
 
     public void Configure(bool russian)
     {
+        englishWords.Warm();
+        (russian ? russianWords : ukrainianWords).Warm();
         if (Russian == russian)
             return;
         Russian = russian;
@@ -394,7 +399,7 @@ internal sealed partial class Keyboard : IDisposable
         }
         bool questionKey = letter == '&' && alternate == '?' && word.Length >= 5;
         if (questionKey || letter == ' ' || (Char.IsPunctuation(letter) && letter != '\'' &&
-            (!Char.IsLetter(alternate) || Data.ReplacementFor(word.ToString()) != null || (currentWords.Contains(word.ToString()) &&
+            (!Char.IsLetter(alternate) || Data.ReplacementFor(word.ToString(),Partner) != null || (currentWords.Contains(word.ToString()) &&
              !ContinuesWord(other, alternate, language == English ? PartnerWords : englishWords)))))
         {
             if (@"@:\_-".IndexOf(letter) >= 0 || (letter == 47 && currentWords.Contains(word.ToString()))) special = true;
@@ -406,14 +411,17 @@ internal sealed partial class Keyboard : IDisposable
             // Do not change the English phrase or switch until the next word confirms it.
             bool transition=knownRun>=2 && word.Length<=3 && word.Length>=1 &&
                 !englishWords.CanStartWord(word.ToString());
-            string candidate = (firstWord || transition || pendingPronoun.Length!=0) && language==English &&
+            bool delayed=language==English && !firstWord && pendingPronoun.Length==0 &&
+                word.Length>=5 && word.Length<=24 && letter==' ' && !special && !convertedWord &&
+                trailing.Length==0 && !englishWords.Recognizes(word.ToString());
+            string candidate = (firstWord || transition || delayed || pendingPronoun.Length!=0) && language==English &&
                 !special && !convertedWord && trailing.Length==0 && letter==' ' &&
                 !ExcludedApp(focus) ? Opening(other) : "";
-            if((firstWord || (transition && PartnerWords.IsFrequent(candidate))) && candidate.Length!=0) {
+            if((firstWord || delayed || (transition && PartnerWords.IsFrequent(candidate))) && candidate.Length!=0) {
                 pendingPronoun=word.ToString();
                 pendingTranslation=candidate;
                 pronounTime=input.Time;
-            } else if(candidate.Length!=0 && CanRevisit() && pendingPronoun.IndexOf(' ')<0) {
+            } else if(candidate.Length!=0 && CanRevisit() && pendingPronoun.Count(c=>c==' ')<2) {
                 pendingPronoun+=" "+word;
                 pendingTranslation+=" "+candidate;
             } else {
@@ -491,10 +499,13 @@ internal sealed partial class Keyboard : IDisposable
         return target.CanStartWord(mapped.Append(next).ToString());
     }
 
-    private Correction Track(IntPtr focus, bool automatic, string original, string result)
+    private Correction Track(IntPtr focus, bool automatic, string original, string result, bool learn=true)
     {
         var entry = Data.Record(automatic, DateTime.Now);
         if (!Personal.SafeWord(original) || !Personal.SafeWord(result)) return entry;
+        if (!automatic && learn && original.Length>=3 && original.Length==result.Length &&
+            (original.All(c=>c<128) && result.All(c=>c>='А' && c<='ӿ') ||
+             result.All(c=>c<128) && original.All(c=>c>='А' && c<='ӿ'))) entry.Pair=Partner;
 #if REPLAY
         Data.Remember(entry, original, result);
 #else
@@ -535,8 +546,8 @@ internal sealed partial class Keyboard : IDisposable
                 var reversed = previous.Reverse();
                 if (previous.Automatic) Data.Cancel(TrackedWord(previous.Before,previous.SourceText), previous.Entry);
                 else {
-                    if (previous.Entry != null) { previous.Entry.Undone = true; Data.Changed(); }
-                    reversed.Entry = Track(focus, false, previous.TargetText, previous.SourceText);
+                    if (previous.Entry != null) Data.UndoManual(previous.Entry);
+                    reversed.Entry = Track(focus, false, previous.TargetText, previous.SourceText,false);
                 }
                 convertedWord = true;
                 undo = reversed;
@@ -700,7 +711,7 @@ internal sealed partial class Keyboard : IDisposable
         string original = word.ToString();
         bool mixed = !fromEnglish && automatic && !pendingLetter && pendingPronoun.Length != 0 &&
             CanRevisit() && (ContextWord(original) || CyrillicContinuation(original)) && !ExcludedApp(focus) &&
-            Data.ReplacementFor(original) == null && !Data.Blocks(original,false);
+            Data.ReplacementFor(original,Partner) == null && !Data.Blocks(original,false);
         if (mixed) {
             string prefix = pendingPronoun + " ";
             string translated = pendingTranslation + " ";
@@ -718,7 +729,7 @@ internal sealed partial class Keyboard : IDisposable
             return true;
         }
         if (automatic && pendingLetter && Data.WaitForBoundary(original)) return false;
-        string pinned = automatic && !pendingLetter ? Data.ReplacementFor(original) : null;
+        string pinned = automatic && !pendingLetter ? Data.ReplacementFor(original,Partner) : null;
         int outputLanguage = fixCase ? language : (fromEnglish ? Partner : English);
         if (pinned != null) {
             bool latin = pinned.Any(c => c < 128 && Char.IsLetter(c));
@@ -753,8 +764,10 @@ internal sealed partial class Keyboard : IDisposable
                 return false;
             }
             if (pinned == null) {
+                if(!pendingLetter && !fixCase && sourceWords.Recognizes(original) && original.Length>=4)
+                    return false;
                 // After one undo wait for a complete, dictionary-confirmed word.
-                if (Data.Words.ContainsKey(original) && !targetWords.Contains(corrected))
+                if (Data.Words.ContainsKey(original) && !targetWords.Recognizes(corrected))
                     return pendingLetter ? false : Skip("После отмены нужна словарная пара");
                 bool doubled = original.Length >= 3 && Char.IsUpper(original[0]) &&
                     Char.IsUpper(original[1]) && original.Skip(2).All(Char.IsLower);
@@ -776,14 +789,14 @@ internal sealed partial class Keyboard : IDisposable
                     if (original.Length > 1 && original.All(Char.IsUpper))
                         return pendingLetter ? false : Skip("Заглавные буквы • возможная аббревиатура");
                     if (!repairCase && original.Skip(1).Any(Char.IsUpper) && original.Any(Char.IsLower)) return false;
-                    if (knownRun >= 2 && (original.Length < 4 || !targetWords.Contains(corrected))) {
+                    if (knownRun >= 2 && (original.Length < 4 || !(pendingLetter ? targetWords.Contains(corrected) : targetWords.Recognizes(corrected)))) {
                         if (pendingLetter || (fromEnglish && original.Length<=3 && pendingSuffix==" " &&
                             !sourceWords.CanStartWord(original) && targetWords.IsFrequent(Opening(target))))
                             return false;
                         return Skip("Контекст текущего языка");
                     }
                     if (!pendingLetter && sourceWords.NearCommonWord(original)) {
-                        if (!targetWords.Contains(corrected)) return Skip("Вероятная опечатка в текущем языке");
+                        if (!targetWords.Recognizes(corrected)) return Skip("Вероятная опечатка в текущем языке");
                         if (firstWord && fromEnglish && original.Length<=5 && pendingSuffix==" " && Opening(target)!="")
                             return false;
                     }
@@ -806,8 +819,7 @@ internal sealed partial class Keyboard : IDisposable
         string suffix = trailing + pendingSuffix;
         bool includePronoun = pinned == null && automatic && fromEnglish && !fixCase && pendingPronoun.Length != 0 &&
             !pendingLetter && CanRevisit() && (ContextWord(corrected) || CyrillicContinuation(corrected) ||
-                (corrected.Length>=7 && PartnerWords.IsFrequent(pendingTranslation) &&
-                 englishWords.Favors(original,corrected,PartnerWords,false)));
+                (corrected.Length>=5 && englishWords.StrongerThan(original,corrected,PartnerWords,1.45)));
         if (automatic && pendingPronoun.Length != 0 && !includePronoun)
             Skip("Первое слово • контекст не подтвердил замену");
         string before = includePronoun ? pendingPronoun + " " : "";

@@ -12,6 +12,7 @@ internal sealed class Change
     public long Stamp;
     public string Kind, Key, Value;
     public bool Flag, Undone;
+    public int Pair;
 }
 internal sealed class SessionData
 {
@@ -103,7 +104,7 @@ internal sealed partial class Personal
     void ApplyChange(Change c)
     {
         switch(c.Kind) {
-            case "observe": Observe(new Correction{Original=c.Key,Result=c.Value,Automatic=c.Flag,Undone=c.Undone}); break;
+            case "observe": Observe(new Correction{Original=c.Key,Result=c.Value,Automatic=c.Flag,Undone=c.Undone,Pair=c.Pair}); break;
             case "hit": GetRule(c.Key).Hits++; break;
             case "confirm": Confirm(c.Key,c.Value,c.Flag); break;
             case "exclude": Exclude(c.Key); break;
